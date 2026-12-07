@@ -29,6 +29,9 @@ import (
 // appName is sent as XXL-JOB-APPNAME. xxl-job-core 3.5.0 requires it.
 type Executor interface {
 	Beat(ctx context.Context, addr, appName string) error
+	// IdleBeat reports whether jobID is idle on addr. Code 200 means idle.
+	// BUSYOVER uses it. It is not an instance-wide load signal.
+	IdleBeat(ctx context.Context, addr, appName string, jobID int64) (int, string, error)
 	Run(ctx context.Context, addr, appName string, p xxl.TriggerParam) (int, string, error)
 	Kill(ctx context.Context, addr, appName string, jobID int64) (int, string, error)
 	FetchLog(ctx context.Context, addr, appName string, p xxl.LogParam) (xxl.LogResult, error)
@@ -362,23 +365,50 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 }
 
 func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
-	if j.RouteStrategy == job.RouteFailover {
-		var b strings.Builder
-		for _, addr := range addrs {
-			if err := s.exec.Beat(ctx, addr, j.AppName); err != nil {
-				fmt.Fprintf(&b, "%s beat failed: %s\n", addr, err.Error())
-				continue
-			}
-			fmt.Fprintf(&b, "%s beat ok\n", addr)
-			return addr, b.String(), nil
+	switch j.RouteStrategy {
+	case job.RouteFailover:
+		return s.chooseFailover(ctx, j, addrs)
+	case job.RouteBusyover:
+		return s.chooseBusyover(ctx, j, addrs)
+	default:
+		addr, cursor, err := router.Pick(ctx, s.cursors, j.RouteStrategy, j.AppName, j.ID, addrs)
+		if err != nil {
+			return "", "", err
 		}
-		return "", b.String(), fmt.Errorf("no live executor (failover)")
+		return addr, fmt.Sprintf("cursor=%d address=%s", cursor, addr), nil
 	}
-	addr, cursor, err := router.Pick(ctx, s.cursors, j.RouteStrategy, j.AppName, j.ID, addrs)
-	if err != nil {
-		return "", "", err
+}
+
+func (s *Scheduler) chooseFailover(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
+	var b strings.Builder
+	for _, addr := range addrs {
+		if err := s.exec.Beat(ctx, addr, j.AppName); err != nil {
+			fmt.Fprintf(&b, "%s beat failed: %s\n", addr, err.Error())
+			continue
+		}
+		fmt.Fprintf(&b, "%s beat ok\n", addr)
+		return addr, b.String(), nil
 	}
-	return addr, fmt.Sprintf("cursor=%d address=%s", cursor, addr), nil
+	return "", b.String(), fmt.Errorf("no live executor (failover)")
+}
+
+func (s *Scheduler) chooseBusyover(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
+	return router.Busyover(ctx, addrs, func(addr string) router.IdleProbe {
+		code, msg, err := s.exec.IdleBeat(ctx, addr, j.AppName, j.ID)
+		if err != nil {
+			return router.IdleProbe{Err: err}
+		}
+		if code == xxl.CodeSuccess {
+			if msg == "" {
+				msg = "ok"
+			}
+			return router.IdleProbe{Idle: true, Answered: true, Note: msg}
+		}
+		if msg == "" {
+			msg = fmt.Sprintf("code %d", code)
+		}
+		return router.IdleProbe{Answered: true, Note: msg}
+	})
 }
 
 func (s *Scheduler) addresses(ctx context.Context, appName string) ([]string, error) {

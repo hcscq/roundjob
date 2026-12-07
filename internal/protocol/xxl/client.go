@@ -43,7 +43,7 @@ func NewClient(token, triggerPath string, timeout time.Duration) *Client {
 	}
 }
 
-// Beat is the FAILOVER heartbeat. BUSYOVER is a different call (idleBeat) and is not used here.
+// Beat is the FAILOVER heartbeat.
 // appName is the executor AppName sent as XXL-JOB-APPNAME.
 func (c *Client) Beat(ctx context.Context, addr, appName string) error {
 	code, _, err := c.post(ctx, addr, appName, "/beat", map[string]any{})
@@ -56,7 +56,8 @@ func (c *Client) Beat(ctx context.Context, addr, appName string) error {
 	return nil
 }
 
-// IdleBeat asks whether one job id is idle. It is not an instance-wide load signal.
+// IdleBeat asks whether jobID is idle on this executor. BUSYOVER uses it.
+// Code 200 means idle. It is not an instance-wide load signal.
 func (c *Client) IdleBeat(ctx context.Context, addr, appName string, jobID int64) (int, string, error) {
 	return c.post(ctx, addr, appName, "/idleBeat", IdleBeatParam{JobID: jobID})
 }

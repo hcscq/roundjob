@@ -10,11 +10,12 @@
 | 触发 | RoundJob → 执行器 | `POST /trigger` |
 | 回调 | 执行器 → RoundJob | `POST /xxl-job-admin/api/callback`，正文 `{"callbackList":[...]}` |
 | idleBeat | RoundJob 客户端 → 执行器 | `POST /idleBeat`（触发前应成功，任务睡住时应失败，终止后再次成功） |
+| BUSYOVER | RoundJob 调度 → 执行器 | 单台执行器：空闲时触发成功；睡住后再次触发失败，且调度日志没有执行地址 |
 | 终止 | RoundJob → 执行器 | `POST /kill` |
 | 拉日志 | RoundJob → 执行器 | `POST /log`，同时带 `logDateTim` 和 `logDateTime` |
 | 摘除 | 执行器进程收到 SIGTERM | `POST /xxl-job-admin/api/registryRemove` |
 
-`BUSYOVER` 没有实现。`idleBeat` 只用来核对协议，不参与路由。
+`BUSYOVER` 会在这条联测里跑一遍。执行器只有一台：任务空闲时调度选中它并调用 `/trigger`；`demoJobHandler` 睡住后再次触发，`idleBeat` 失败，调度日志为失败且没有执行地址。多地址时跳过忙实例、失联地址的行为由 `go test ./...` 里的 stub 覆盖，这里不另起第二台官方执行器。
 
 ## 怎么跑
 

@@ -16,6 +16,7 @@ const (
 	RouteJobRound = "JOB_ROUND"
 	RouteRandom   = "RANDOM"
 	RouteFailover = "FAILOVER"
+	RouteBusyover = "BUSYOVER"
 
 	// RouteRound is the XXL-JOB name for per-job round-robin. It is stored as JOB_ROUND.
 	RouteRound = "ROUND"
@@ -91,11 +92,9 @@ func NormalizeJob(j *store.Job) error {
 		j.RouteStrategy = RouteJobRound
 	}
 	switch j.RouteStrategy {
-	case RouteAppRound, RouteJobRound, RouteRandom, RouteFailover:
-	case "BUSYOVER":
-		return fmt.Errorf("BUSYOVER is not implemented; idleBeat is per jobId and is not cross-job load balancing")
+	case RouteAppRound, RouteJobRound, RouteRandom, RouteFailover, RouteBusyover:
 	default:
-		return fmt.Errorf("routeStrategy must be APP_ROUND, JOB_ROUND, ROUND, RANDOM, or FAILOVER")
+		return fmt.Errorf("routeStrategy must be APP_ROUND, JOB_ROUND, ROUND, RANDOM, FAILOVER, or BUSYOVER")
 	}
 	if j.BlockStrategy == "" {
 		j.BlockStrategy = BlockSerial

@@ -7,7 +7,7 @@ RoundJob 是一个用 Go 编写的调度控制台，兼容 XXL-JOB 执行器的 
 ## 能力
 
 - 执行器注册、TTL 过期、回调、手动触发、启停、调度日志
-- 路由：`APP_ROUND`、`JOB_ROUND`（兼容名称 `ROUND`）、`RANDOM`、`FAILOVER`
+- 路由：`APP_ROUND`、`JOB_ROUND`（兼容名称 `ROUND`）、`RANDOM`、`FAILOVER`、`BUSYOVER`
 - 集群防重：Redis `SET NX` 锁，加上 `(job_id, trigger_time)` 唯一索引。不依赖选主
 - 控制台两个顶级菜单：「执行器任务」和「集群 CronJob」
 - OpenAPI：`/openapi.json`、`/openapi.yaml`
@@ -70,7 +70,7 @@ Redis 键：
 
 Cron 是带秒的 Quartz 表达式，星期 `1=周日`。限制星期时日字段写 `?`。Kubernetes CronJob 的 schedule 是 5 段，两边的解析器不共用。
 
-`FAILOVER` 按地址排序做 `/beat`。`BUSYOVER` 未实现；`idleBeat` 只针对单个 jobId，不要把它理解成跨任务负载均衡。
+`FAILOVER` 按地址排序做 `/beat`。`BUSYOVER` 按同一顺序对当前任务做 `/idleBeat`，选第一台返回成功的空闲实例；全部忙或探测失败则这次触发失败，不会退回一台正忙的机器。`idleBeat` 只针对单个 jobId，不要把它理解成跨任务负载均衡。控制台路由下拉或 `"routeStrategy": "BUSYOVER"` 都可以选。行为、失败时的指标和还没覆盖的空隙见 [架构](docs/architecture.md)。
 
 ## 测试
 
@@ -88,6 +88,9 @@ go test ./...
 | `TestAppRoundOnOneTickIsEven` | 同一次 tick 上的 `APP_ROUND` 均匀分布 |
 | `TestRegistryExpiresAndIsNotListed` | TTL 过后不再可路由 |
 | `TestConsoleProtocolCallbackAndMenus` | 注册、触发、回调、控制台菜单文案、CronJob fake client、拒绝把 token 写入数据库 |
+| `TestBusyoverSkipsBusyAndDown` | `BUSYOVER` 按地址排序跳过忙和失联实例，选中第一台空闲实例，且不调用 `/beat` |
+| `TestBusyoverAllBusyDoesNotRun` | 全部忙时触发失败，不调用执行器 |
+| `TestAPIBusyoverPrefersIdleExecutor` | 控制台 API 接受 `busyover`，自动注册的两台 stub 里只触发空闲的那台 |
 
 PostgreSQL 仓库测试在设置 `ROUNDJOB_TEST_DATABASE_URL` 后运行，默认 `go test ./...` 会跳过它。
 
@@ -139,7 +142,7 @@ go run ./cmd/scheduler
 
 RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP contract. PostgreSQL holds apps, jobs, dispatch logs, a small RBAC schema, and Kubernetes connection references. Redis holds the executor registry with TTL, the `lock:trigger:{jobId}:{fireTimeMs}` slot lock, and the round-robin cursors. Every replica runs the API, the XXL protocol, the scheduler tick, and the CronJob management plane. There is no leader election.
 
-`APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` is not implemented. Expired registry keys are not routed to.
+`APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` calls `/idleBeat` with this job's id in that same order and triggers the first idle instance. If every instance is busy or the idle check fails, that fire fails instead of running on a busy executor. `idleBeat` is not cross-job load balancing. Set the job route to `BUSYOVER` in the console, or send `"routeStrategy": "BUSYOVER"`. See [architecture](docs/architecture.md) for failure metrics and the remaining gaps. Expired registry keys are not routed to.
 
 The default executor trigger path is `/run` (xxl-job-core 2.x). xxl-job-core 3.5.0 uses `/trigger`, wraps callbacks as `{"callbackList":[...]}` with `logDateTime`, returns log payloads in `data`, and requires the `XXL-JOB-APPNAME` header on executor calls. RoundJob accepts both callback shapes and sends both log date spellings. Set `ROUNDJOB_EXECUTOR_TRIGGER_PATH=/trigger` for 3.5.0. `bash scripts/xxl-core-it.sh` runs that stack.
 

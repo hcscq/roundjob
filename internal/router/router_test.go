@@ -2,6 +2,8 @@ package router
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -111,6 +113,145 @@ func TestEmpty(t *testing.T) {
 	if _, _, err := Pick(context.Background(), nil, job.RouteRandom, "app", 1, nil); err != ErrNoExecutor {
 		t.Fatal(err)
 	}
+}
+
+func TestPickRejectsBusyover(t *testing.T) {
+	_, _, err := Pick(context.Background(), nil, job.RouteBusyover, "app", 1, []string{"http://a/"})
+	if err == nil {
+		t.Fatal("BUSYOVER is a probe walk, not a cursor pick")
+	}
+}
+
+func TestBusyoverPicksFirstIdleInSortedOrder(t *testing.T) {
+	var seen []string
+	addr, trace, err := Busyover(context.Background(), []string{"http://m/", "http://a/", "http://b/"}, func(addr string) IdleProbe {
+		seen = append(seen, addr)
+		switch addr {
+		case "http://a/":
+			return IdleProbe{Answered: true, Note: "job is running"}
+		case "http://b/":
+			return IdleProbe{Err: errors.New("connection refused")}
+		case "http://m/":
+			return IdleProbe{Idle: true, Answered: true}
+		default:
+			t.Fatalf("unexpected %s", addr)
+			return IdleProbe{}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if addr != "http://m/" {
+		t.Fatalf("addr %s", addr)
+	}
+	want := []string{"http://a/", "http://b/", "http://m/"}
+	for i := range want {
+		if seen[i] != want[i] {
+			t.Fatalf("probe order %v", seen)
+		}
+	}
+	if !containsAll(trace, "http://a/", "job is running", "connection refused", "http://m/", "idleBeat ok") {
+		t.Fatalf("trace %s", trace)
+	}
+}
+
+func TestBusyoverAllBusy(t *testing.T) {
+	_, trace, err := Busyover(context.Background(), []string{"http://b/", "http://a/"}, func(addr string) IdleProbe {
+		return IdleProbe{Answered: true, Note: "busy"}
+	})
+	if !errors.Is(err, ErrNoIdle) {
+		t.Fatalf("%v", err)
+	}
+	if !containsAll(trace, "http://a/", "http://b/") {
+		t.Fatalf("trace %s", trace)
+	}
+}
+
+func TestBusyoverAllUnreachable(t *testing.T) {
+	_, _, err := Busyover(context.Background(), []string{"http://a/"}, func(addr string) IdleProbe {
+		return IdleProbe{Err: errors.New("timeout")}
+	})
+	if !errors.Is(err, ErrNoLive) {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestBusyoverBusyPlusTransportIsNoIdle(t *testing.T) {
+	_, _, err := Busyover(context.Background(), []string{"http://a/", "http://b/"}, func(addr string) IdleProbe {
+		if addr == "http://a/" {
+			return IdleProbe{Answered: true, Note: "busy"}
+		}
+		return IdleProbe{Err: errors.New("down")}
+	})
+	if !errors.Is(err, ErrNoIdle) {
+		t.Fatalf("a busy answer should not be reported as no live executor: %v", err)
+	}
+}
+
+func TestBusyoverEmpty(t *testing.T) {
+	called := false
+	_, _, err := Busyover(context.Background(), nil, func(addr string) IdleProbe {
+		called = true
+		return IdleProbe{Idle: true}
+	})
+	if err != ErrNoExecutor || called {
+		t.Fatalf("err=%v called=%v", err, called)
+	}
+}
+
+func TestBusyoverStopsWhenContextIsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n := 0
+	_, _, err := Busyover(ctx, []string{"http://a/", "http://b/"}, func(addr string) IdleProbe {
+		n++
+		return IdleProbe{Idle: true, Answered: true}
+	})
+	if !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("err=%v n=%d", err, n)
+	}
+}
+
+func TestBusyoverHTTPTimeoutSkipsToNext(t *testing.T) {
+	var seen []string
+	addr, _, err := Busyover(context.Background(), []string{"http://b/", "http://a/"}, func(addr string) IdleProbe {
+		seen = append(seen, addr)
+		if addr == "http://a/" {
+			return IdleProbe{Err: context.DeadlineExceeded}
+		}
+		return IdleProbe{Idle: true, Answered: true, Note: "ok"}
+	})
+	if err != nil || addr != "http://b/" {
+		t.Fatalf("addr=%s err=%v seen=%v", addr, err, seen)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("seen %v", seen)
+	}
+}
+
+func TestBusyoverCancelBetweenProbes(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	_, trace, err := Busyover(ctx, []string{"http://b/", "http://a/"}, func(addr string) IdleProbe {
+		n++
+		cancel()
+		return IdleProbe{Err: errors.New("down")}
+	})
+	if !errors.Is(err, context.Canceled) || n != 1 {
+		t.Fatalf("err=%v n=%d trace=%s", err, n, trace)
+	}
+	if !containsAll(trace, "http://a/", "down") {
+		t.Fatalf("trace %s", trace)
+	}
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, p := range parts {
+		if !strings.Contains(s, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // spreadAcross treats a missing address as zero so a pile-up on one machine

@@ -33,9 +33,11 @@ type Executor struct {
 	Token string
 	Log   *slog.Logger
 
-	mu   sync.Mutex
-	runs []xxl.TriggerParam
-	logs map[int64]string
+	mu       sync.Mutex
+	runs     []xxl.TriggerParam
+	logs     map[int64]string
+	inflight map[int64]int
+	sticky   map[int64]bool
 }
 
 // New builds an executor that callbacks to admin (for example http://host:8080/xxl-job-admin).
@@ -46,6 +48,25 @@ func New(admin, token string) *Executor {
 		Log:   slog.Default(),
 		logs:  map[int64]string{},
 	}
+}
+
+// SetBusy forces /idleBeat for jobID to fail until cleared.
+// A non-positive jobID is ignored. A trigger that was accepted also reports
+// busy until the callback is sent, even when SetBusy was not used.
+func (e *Executor) SetBusy(jobID int64, busy bool) {
+	if jobID <= 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.sticky == nil {
+		e.sticky = map[int64]bool{}
+	}
+	if busy {
+		e.sticky[jobID] = true
+		return
+	}
+	delete(e.sticky, jobID)
 }
 
 // Runs returns trigger requests received so far.
@@ -86,7 +107,29 @@ func (e *Executor) idle(w http.ResponseWriter, r *http.Request) {
 		xxl.WriteReturn(w, xxl.CodeFail, "jobId required", nil)
 		return
 	}
+	if e.jobBusy(p.JobID) {
+		xxl.WriteReturn(w, xxl.CodeFail, "job is running", nil)
+		return
+	}
 	xxl.WriteReturn(w, xxl.CodeSuccess, "", nil)
+}
+
+func (e *Executor) jobBusy(jobID int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sticky[jobID] || e.inflight[jobID] > 0
+}
+
+func (e *Executor) markDone(jobID int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.inflight[jobID] == 0 {
+		return
+	}
+	e.inflight[jobID]--
+	if e.inflight[jobID] == 0 {
+		delete(e.inflight, jobID)
+	}
 }
 
 func (e *Executor) run(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +141,15 @@ func (e *Executor) run(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	e.runs = append(e.runs, p)
 	e.logs[p.LogID] = fmt.Sprintf("handler=%s params=%s logDateTime=%d\n", p.ExecutorHandler, p.ExecutorParams, p.LogDateTime)
+	accepted := p.ExecutorHandler != "deny"
+	if accepted {
+		if e.inflight == nil {
+			e.inflight = map[int64]int{}
+		}
+		e.inflight[p.JobID]++
+	}
 	e.mu.Unlock()
-	if p.ExecutorHandler == "deny" {
+	if !accepted {
 		xxl.WriteReturn(w, xxl.CodeFail, "denied", nil)
 		return
 	}
@@ -110,7 +160,9 @@ func (e *Executor) run(w http.ResponseWriter, r *http.Request) {
 		msg = "stub failure"
 	}
 	// Callback after the response so the admin can finish updating trigger_code.
+	// idleBeat reports this job busy until that callback is sent.
 	go func() {
+		defer e.markDone(p.JobID)
 		time.Sleep(20 * time.Millisecond)
 		e.callback(p, handle, msg)
 	}()
