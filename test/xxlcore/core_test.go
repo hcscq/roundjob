@@ -132,6 +132,96 @@ func TestOfficialXxlJobCore(t *testing.T) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+
+	assertBusyover(t, env, token, execURL)
+}
+
+// assertBusyover checks BUSYOVER against the single official executor.
+// While demoJobHandler is sleeping, idleBeat fails and the scheduler must not
+// send another /trigger. Multi-address preference is covered by the stub tests.
+func assertBusyover(t *testing.T, env stackEnv, token, execURL string) {
+	t.Helper()
+	status, raw := do(t, http.MethodPost, env.base+"/api/jobs", token, map[string]any{
+		"appName": env.app, "jobDesc": "core-it busyover", "cron": "0 0 0 1 1 ?",
+		"routeStrategy": "BUSYOVER", "blockStrategy": "SERIAL_EXECUTION",
+		"executorHandler": "demoJobHandler", "executorParam": "busyover",
+		"executorTimeout": 0, "failRetryCount": 0, "enabled": false,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create busyover job %d %s", status, raw)
+	}
+	var job struct {
+		ID            int64  `json:"id"`
+		RouteStrategy string `json:"routeStrategy"`
+	}
+	if err := json.Unmarshal(raw, &job); err != nil || job.ID <= 0 || job.RouteStrategy != "BUSYOVER" {
+		t.Fatalf("job %s", raw)
+	}
+	client := xxl.NewClient(env.accessToken, "/trigger", 5*time.Second)
+	waitJobIdle(t, client, execURL, env.app, job.ID)
+
+	row := trigger(t, env, token, job.ID, nil)
+	if row.TriggerCode != xxl.CodeSuccess || row.ExecutorAddress == "" {
+		t.Fatalf("busyover idle trigger %+v", row)
+	}
+	if !strings.Contains(row.TriggerMsg, "idleBeat") || !strings.Contains(row.TriggerMsg, "BUSYOVER") {
+		t.Fatalf("idle trace %s", row.TriggerMsg)
+	}
+	waitJobIdle(t, client, execURL, env.app, job.ID)
+
+	sleepParam := "sleep"
+	sleepLog := trigger(t, env, token, job.ID, &sleepParam)
+	if sleepLog.TriggerCode != xxl.CodeSuccess {
+		t.Fatalf("busyover sleep %+v", sleepLog)
+	}
+	waitJobBusy(t, client, execURL, env.app, job.ID)
+
+	blocked := trigger(t, env, token, job.ID, nil)
+	if blocked.TriggerCode == xxl.CodeSuccess || blocked.ExecutorAddress != "" {
+		t.Fatalf("busyover ran while the job was busy: %+v", blocked)
+	}
+	if !strings.Contains(blocked.TriggerMsg, "idleBeat") || !strings.Contains(blocked.TriggerMsg, "no idle executor") {
+		t.Fatalf("busy trace %s", blocked.TriggerMsg)
+	}
+
+	status, raw = do(t, http.MethodPost, fmt.Sprintf("%s/api/logs/%d/kill", env.base, sleepLog.ID), token, map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("kill busyover sleep %d %s", status, raw)
+	}
+	var killed struct {
+		Code int `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &killed); err != nil || killed.Code != xxl.CodeSuccess {
+		t.Fatalf("kill busyover %s", raw)
+	}
+}
+
+func waitJobIdle(t *testing.T, client *xxl.Client, execURL, app string, jobID int64) {
+	t.Helper()
+	waitIdleCode(t, client, execURL, app, jobID, xxl.CodeSuccess, 15*time.Second)
+}
+
+func waitJobBusy(t *testing.T, client *xxl.Client, execURL, app string, jobID int64) {
+	t.Helper()
+	waitIdleCode(t, client, execURL, app, jobID, xxl.CodeFail, 20*time.Second)
+}
+
+func waitIdleCode(t *testing.T, client *xxl.Client, execURL, app string, jobID int64, want int, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var code int
+	var msg string
+	var err error
+	for {
+		code, msg, err = client.IdleBeat(context.Background(), execURL, app, jobID)
+		if err == nil && code == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idleBeat code %d, want %d (%q, %v)", code, want, msg, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 func TestOfficialXxlJobCoreRegistryRemove(t *testing.T) {
@@ -194,6 +284,7 @@ func loadEnv(t *testing.T) stackEnv {
 type jobLog struct {
 	ID              int64  `json:"id"`
 	TriggerCode     int    `json:"triggerCode"`
+	TriggerMsg      string `json:"triggerMsg"`
 	ExecutorAddress string `json:"executorAddress"`
 	HandleCode      int    `json:"handleCode"`
 	HandleMsg       string `json:"handleMsg"`

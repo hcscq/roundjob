@@ -19,10 +19,14 @@ import (
 )
 
 type fakeExec struct {
-	mu    sync.Mutex
-	runs  []xxl.TriggerParam
-	beats []string
-	fail  map[string]bool
+	mu      sync.Mutex
+	runs    []xxl.TriggerParam
+	beats   []string
+	idles   []string
+	fail    map[string]bool
+	busy    map[string]map[int64]bool
+	idleErr map[string]error
+	onIdle  func(addr string, jobID int64) (int, string, error)
 }
 
 func (f *fakeExec) Beat(_ context.Context, addr, _ string) error {
@@ -33,6 +37,31 @@ func (f *fakeExec) Beat(_ context.Context, addr, _ string) error {
 		return fmt.Errorf("down")
 	}
 	return nil
+}
+
+func (f *fakeExec) IdleBeat(_ context.Context, addr, _ string, jobID int64) (int, string, error) {
+	f.mu.Lock()
+	f.idles = append(f.idles, addr)
+	hook := f.onIdle
+	var callErr error
+	if f.idleErr != nil {
+		callErr = f.idleErr[addr]
+	}
+	busy := false
+	if jobs := f.busy[addr]; jobs != nil {
+		busy = jobs[jobID]
+	}
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(addr, jobID)
+	}
+	if callErr != nil {
+		return 0, "", callErr
+	}
+	if busy {
+		return xxl.CodeFail, "busy", nil
+	}
+	return xxl.CodeSuccess, "ok", nil
 }
 
 func (f *fakeExec) Run(_ context.Context, addr, _ string, p xxl.TriggerParam) (int, string, error) {
@@ -74,7 +103,11 @@ func harness(t *testing.T, locks interface {
 	t.Cleanup(func() { _ = rdb.Close() })
 	st := redisstate.New(rdb, time.Minute)
 	repo := mem.New()
-	ex := &fakeExec{fail: map[string]bool{}}
+	ex := &fakeExec{
+		fail:    map[string]bool{},
+		busy:    map[string]map[int64]bool{},
+		idleErr: map[string]error{},
+	}
 	var locker Locks = st
 	if locks != nil {
 		locker = locks

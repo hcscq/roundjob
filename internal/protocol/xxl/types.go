@@ -70,7 +70,8 @@ type TriggerParam struct {
 	BroadcastTotal        int    `json:"broadcastTotal"`
 }
 
-// IdleBeatParam is POST /idleBeat. It identifies one job, not the instance load.
+// IdleBeatParam is POST /idleBeat. BUSYOVER sends the job being routed.
+// The executor answers for that job id, not for instance-wide load.
 type IdleBeatParam struct {
 	JobID int64 `json:"jobId"`
 }

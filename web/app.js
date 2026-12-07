@@ -58,7 +58,7 @@ const I18N = {
     alarm: "报警邮箱",
     enabled: "启用",
     cronHelp: "示例：0 0/1 * * * ? 。星期从 1=周日。限制星期时日字段用 ?，不要用 *。",
-    routeHelp: "APP_ROUND：同一 AppName 共用 Redis 游标 route:app:{app}:rr。JOB_ROUND：每个任务独立游标，第一次触发都会从排序后的第一台开始。FAILOVER：按地址排序做 /beat，不使用 idleBeat。BUSYOVER 未实现，它也不是跨任务负载均衡。",
+    routeHelp: "APP_ROUND：同一 AppName 共用 Redis 游标 route:app:{app}:rr。JOB_ROUND：每个任务独立游标，第一次触发都会从排序后的第一台开始。FAILOVER：按地址排序做 /beat。BUSYOVER：按同一顺序对当前任务调用 /idleBeat，选用第一台空闲实例；全忙或探测失败则本次触发失败。idleBeat 只表示这个 jobId 是否空闲，不是跨任务负载均衡。",
     blockHelp: "阻塞策略原样传给执行器，由执行器处理。",
     nextFire: "接下来的触发",
     emptyJobs: "这个执行器下还没有任务。",
@@ -154,7 +154,7 @@ const I18N = {
     alarm: "Alarm email",
     enabled: "Enabled",
     cronHelp: "Example: 0 0/1 * * * ?. Weekday 1=Sunday. Use ? in the day-of-month field when restricting weekdays.",
-    routeHelp: "APP_ROUND shares route:app:{app}:rr across every job in the app. JOB_ROUND keeps a private cursor, so each job's first fire starts at the first sorted address. FAILOVER heartbeats with /beat in address order. BUSYOVER is not implemented and is not cross-job balancing.",
+    routeHelp: "APP_ROUND shares route:app:{app}:rr across every job in the app. JOB_ROUND keeps a private cursor, so each job's first fire starts at the first sorted address. FAILOVER heartbeats with /beat in address order. BUSYOVER calls /idleBeat for this job in that same order and uses the first idle instance. If every instance is busy or the idle check fails, the trigger fails. idleBeat is per job id, not cross-job load balancing.",
     blockHelp: "Block strategy is forwarded to the executor.",
     nextFire: "Upcoming fires",
     emptyJobs: "No jobs for this executor.",
@@ -576,7 +576,7 @@ function jobForm(j) {
   }, j || {});
   const apps = state.cache.apps || [];
   const opts = apps.map((a) => `<option value="${esc(a.appName)}" ${a.appName === j.appName ? "selected" : ""}>${esc(a.appName)}</option>`).join("");
-  const strat = ["APP_ROUND", "JOB_ROUND", "RANDOM", "FAILOVER"].map((s) => `<option ${j.routeStrategy === s ? "selected" : ""}>${s}</option>`).join("");
+  const strat = ["APP_ROUND", "JOB_ROUND", "RANDOM", "FAILOVER", "BUSYOVER"].map((s) => `<option ${j.routeStrategy === s ? "selected" : ""}>${s}</option>`).join("");
   const block = ["SERIAL_EXECUTION", "DISCARD_LATER", "COVER_EARLY"].map((s) => `<option ${j.blockStrategy === s ? "selected" : ""}>${s}</option>`).join("");
   return `<form data-form="job" class="grid-form">
     <input type="hidden" name="id" value="${esc(j.id || "")}">

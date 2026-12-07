@@ -17,7 +17,7 @@ RoundJob 按公开的 XXL-JOB HTTP 契约实现，没有引入 xxl-job-core，�
 | POST | `{address}/run` | xxl-job-core 2.x 的触发路径，也是 RoundJob 默认值 |
 | POST | `{address}/trigger` | xxl-job-core 3.5.0 的触发路径。把 `ROUNDJOB_EXECUTOR_TRIGGER_PATH` 设为 `/trigger` |
 | POST | `{address}/beat` | FAILOVER 心跳 |
-| POST | `{address}/idleBeat` | 客户端已实现；路由不用它。3.5.0 用它判断单个 jobId 的线程是否空闲 |
+| POST | `{address}/idleBeat` | BUSYOVER。正文只有当前任务的 `jobId`。`code=200` 表示这个任务空闲；其它业务码表示忙或拒绝。传输失败则跳过该地址。这不是实例级负载 |
 | POST | `{address}/kill` | 控制台「终止」 |
 | POST | `{address}/log` | 控制台滚动日志 |
 
@@ -73,7 +73,7 @@ xxl-job-core 3.5.0 是对象，时间字段带第二个 e：
 
 ## 本仓库的验证执行器
 
-`cmd/stub-executor` 实现上述路径，并在 `/run` 成功返回后回调。Handler 名为 `fail` 时回调 `handleCode=500`；名为 `deny` 时 `/run` 直接返回 500。
+`cmd/stub-executor` 实现上述路径，并在 `/run` 成功返回后回调。`/idleBeat` 在该 `jobId` 的触发已被接受、回调尚未发出时返回 500，正文说明任务正在执行。测试可以用 `SetBusy` 把某个 jobId 固定成忙。Handler 名为 `fail` 时回调 `handleCode=500`；名为 `deny` 时 `/run` 直接返回 500，并且不会把该 jobId 标成忙。
 
 官方 xxl-job-core 3.5.0 执行器同样可用。`xxl.job.admin.addresses` 指到 RoundJob，`xxl.job.accessToken` 与 `ROUNDJOB_ACCESS_TOKEN` 一致，`xxl.job.executor.appname` 与控制台里的 AppName 一致，并把 `ROUNDJOB_EXECUTOR_TRIGGER_PATH` 设为 `/trigger`。跑法见 [官方 core 联测](xxl-core-it.md)。2.x 执行器保持默认 `/run`。
 
@@ -81,6 +81,6 @@ xxl-job-core 3.5.0 是对象，时间字段带第二个 e：
 
 - GLUE 源码任务，只接受 `BEAN`
 - 子任务 / DAG
-- `BUSYOVER`、分片广播、一致性哈希、LFU、LRU
+- 分片广播、一致性哈希、LFU、LRU、按权重或实例负载路由
 - 调度过期后的「立即执行一次」补跑
 - 把 Kubernetes CronJob 当成 XXL 任务
