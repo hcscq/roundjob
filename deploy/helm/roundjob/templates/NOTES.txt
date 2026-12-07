@@ -10,3 +10,14 @@ allowEmptyAccessToken is explicitly true. Put the token, session secret,
 database URL, and admin password in the Secret (values secret.*).
 Kubernetes credentials stay in a kubeconfig file or the ServiceAccount,
 not in Postgres.
+
+CronJob calls use this ServiceAccount. The chart grants get, list, and update
+on batch/cronjobs, and create on batch/jobs. It does not grant delete.
+{{- $allow := trim .Values.config.k8sNamespaceAllowlist }}
+{{- if regexMatch "(^|,)\\s*\\*\\s*(,|$)" $allow }}
+The namespace allow-list contains *, so the binding is cluster-wide.
+{{- else if $allow }}
+RoleBindings are created in: {{ $allow }}. Those namespaces must exist before install.
+{{- else }}
+The namespace allow-list is empty, so no binding is created and CronJob calls are rejected.
+{{- end }}

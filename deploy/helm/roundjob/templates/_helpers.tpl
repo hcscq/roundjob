@@ -34,3 +34,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
+
+{{- define "roundjob.cronjobRoleName" -}}
+{{- printf "%s-cronjobs" (include "roundjob.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- end }}

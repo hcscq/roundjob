@@ -15,6 +15,11 @@ serviceAccount:
   create: true
   name: ""
 
+# In-cluster CronJob management. Allow-listed namespaces must already exist,
+# because the chart creates a RoleBinding in each of them. "*" uses one ClusterRoleBinding.
+rbac:
+  create: true
+
 # Non-secret settings. Every replica must share the same database, Redis, token, and session secret.
 config:
   env: production
@@ -28,6 +33,8 @@ config:
   timezone: UTC
   logLevel: info
   k8sEnabled: "true"
+  # Comma-separated. "*" grants the ClusterRole in every namespace.
+  # An empty list creates no binding, and the process rejects CronJob calls.
   k8sNamespaceAllowlist: "default"
   k8sInCluster: "true"
   k8sDefaultCluster: default

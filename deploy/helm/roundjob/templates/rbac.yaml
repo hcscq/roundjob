@@ -1,0 +1,72 @@
+{{- if and .Values.rbac.create (eq (toString .Values.config.k8sEnabled) "true") }}
+{{- $allow := trim .Values.config.k8sNamespaceAllowlist }}
+{{- $star := regexMatch "(^|,)\\s*\\*\\s*(,|$)" $allow }}
+{{- $nsCount := 0 }}
+{{- range $part := splitList "," $allow }}
+  {{- $ns := trim $part }}
+  {{- if and $ns (ne $ns "*") }}
+    {{- $nsCount = add $nsCount 1 }}
+  {{- end }}
+{{- end }}
+{{- if or $star (gt $nsCount 0) }}
+# CronJob management only. RoundJob does not create or delete CronJob objects.
+# update covers suspend, resume, schedule, timeZone, concurrency, and history limits.
+# create on jobs is the manual trigger.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "roundjob.cronjobRoleName" . }}
+  labels:
+    {{- include "roundjob.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get", "list", "update"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+---
+{{- if $star }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "roundjob.cronjobRoleName" . }}
+  labels:
+    {{- include "roundjob.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  name: {{ include "roundjob.cronjobRoleName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "roundjob.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- else }}
+{{- $first := true }}
+{{- range $part := splitList "," $allow }}
+{{- $ns := trim $part }}
+{{- if and $ns (ne $ns "*") }}
+{{- if not $first }}
+---
+{{- end }}
+{{- $first = false }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "roundjob.cronjobRoleName" $ }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "roundjob.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io/v1
+  kind: ClusterRole
+  name: {{ include "roundjob.cronjobRoleName" $ }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "roundjob.serviceAccountName" $ }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

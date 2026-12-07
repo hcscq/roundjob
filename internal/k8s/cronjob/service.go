@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	cron "github.com/robfig/cron/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,8 +21,23 @@ import (
 )
 
 var (
-	nsName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	// DNS-1123 label: one segment, no dots, at most 63 characters.
+	dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	// IANA timezone path component, matching the API server's check.
+	tzPart = regexp.MustCompile(`^[A-Za-z.\-_0-9+]{1,14}$`)
 )
+
+// InputError is caller input the control plane rejects before calling the API server.
+// The HTTP layer maps it to 400.
+type InputError struct {
+	Message string
+}
+
+func (e *InputError) Error() string { return e.Message }
+
+func invalidf(format string, args ...any) error {
+	return &InputError{Message: fmt.Sprintf(format, args...)}
+}
 
 // Factory builds a client for a stored connection reference.
 type Factory func(store.Cluster) (kubernetes.Interface, error)
@@ -42,6 +58,7 @@ type View struct {
 	Name                       string     `json:"name"`
 	Namespace                  string     `json:"namespace"`
 	Schedule                   string     `json:"schedule"`
+	TimeZone                   string     `json:"timeZone,omitempty"`
 	Suspend                    bool       `json:"suspend"`
 	ConcurrencyPolicy          string     `json:"concurrencyPolicy"`
 	SuccessfulJobsHistoryLimit *int32     `json:"successfulJobsHistoryLimit,omitempty"`
@@ -54,6 +71,7 @@ type View struct {
 // Update is a partial edit. Nil fields are left unchanged.
 type Update struct {
 	Schedule                   *string `json:"schedule"`
+	TimeZone                   *string `json:"timeZone"`
 	Suspend                    *bool   `json:"suspend"`
 	ConcurrencyPolicy          *string `json:"concurrencyPolicy"`
 	SuccessfulJobsHistoryLimit *int32  `json:"successfulJobsHistoryLimit"`
@@ -133,14 +151,28 @@ func (s *Service) Resume(ctx context.Context, cluster, namespace, name string) (
 	})
 }
 
-// Update applies a partial spec edit. The schedule is a Kubernetes 5-field cron, not Quartz.
+// Update applies a partial spec edit. The schedule is a Kubernetes cron
+// (5 fields or a standard macro), not Quartz, and not a TZ= prefix.
+// TimeZone sets spec.timeZone. An empty string clears it.
 func (s *Service) Update(ctx context.Context, cluster, namespace, name string, upd Update) (View, error) {
 	return s.mutate(ctx, cluster, namespace, name, func(cj *batchv1.CronJob) error {
 		if upd.Schedule != nil {
-			if err := ValidateSchedule(*upd.Schedule); err != nil {
+			sched := strings.TrimSpace(*upd.Schedule)
+			if err := ValidateSchedule(sched); err != nil {
 				return err
 			}
-			cj.Spec.Schedule = strings.TrimSpace(*upd.Schedule)
+			cj.Spec.Schedule = sched
+		}
+		if upd.TimeZone != nil {
+			tz := strings.TrimSpace(*upd.TimeZone)
+			if tz == "" {
+				cj.Spec.TimeZone = nil
+			} else {
+				if err := validateTimeZone(tz); err != nil {
+					return err
+				}
+				cj.Spec.TimeZone = &tz
+			}
 		}
 		if upd.Suspend != nil {
 			v := *upd.Suspend
@@ -151,18 +183,18 @@ func (s *Service) Update(ctx context.Context, cluster, namespace, name string, u
 			case batchv1.AllowConcurrent, batchv1.ForbidConcurrent, batchv1.ReplaceConcurrent:
 				cj.Spec.ConcurrencyPolicy = batchv1.ConcurrencyPolicy(*upd.ConcurrencyPolicy)
 			default:
-				return fmt.Errorf("concurrencyPolicy must be Allow, Forbid, or Replace")
+				return invalidf("concurrencyPolicy must be Allow, Forbid, or Replace")
 			}
 		}
 		if upd.SuccessfulJobsHistoryLimit != nil {
 			if *upd.SuccessfulJobsHistoryLimit < 0 || *upd.SuccessfulJobsHistoryLimit > 100 {
-				return fmt.Errorf("successfulJobsHistoryLimit out of range")
+				return invalidf("successfulJobsHistoryLimit out of range")
 			}
 			cj.Spec.SuccessfulJobsHistoryLimit = upd.SuccessfulJobsHistoryLimit
 		}
 		if upd.FailedJobsHistoryLimit != nil {
 			if *upd.FailedJobsHistoryLimit < 0 || *upd.FailedJobsHistoryLimit > 100 {
-				return fmt.Errorf("failedJobsHistoryLimit out of range")
+				return invalidf("failedJobsHistoryLimit out of range")
 			}
 			cj.Spec.FailedJobsHistoryLimit = upd.FailedJobsHistoryLimit
 		}
@@ -180,12 +212,27 @@ func (s *Service) Trigger(ctx context.Context, cluster, namespace, name string) 
 	if err != nil {
 		return "", err
 	}
-	spec := cj.Spec.JobTemplate.Spec.DeepCopy()
-	suffix := fmt.Sprintf("-%x", time.Now().UnixNano())
-	base := cj.Name
-	if max := 63 - len(suffix); len(base) > max {
-		base = strings.TrimRight(base[:max], "-")
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		jobName, err := manualJobName(cj.Name, time.Now().Add(time.Duration(attempt)))
+		if err != nil {
+			return "", err
+		}
+		job := jobFromCronJob(cj, namespace, jobName)
+		created, err := client.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{})
+		if err == nil {
+			return created.Name, nil
+		}
+		if apierrors.IsAlreadyExists(err) {
+			last = err
+			continue
+		}
+		return "", err
 	}
+	return "", last
+}
+
+func jobFromCronJob(cj *batchv1.CronJob, namespace, jobName string) *batchv1.Job {
 	annotations := map[string]string{}
 	for k, v := range cj.Spec.JobTemplate.Annotations {
 		annotations[k] = v
@@ -197,14 +244,14 @@ func (s *Service) Trigger(ctx context.Context, cluster, namespace, name string) 
 		labels[k] = v
 	}
 	yes := true
-	job := &batchv1.Job{
+	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        base + suffix,
+			Name:        jobName,
 			Namespace:   namespace,
 			Labels:      labels,
 			Annotations: annotations,
 			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion:         "batch/v1",
+				APIVersion:         batchv1.SchemeGroupVersion.String(),
 				Kind:               "CronJob",
 				Name:               cj.Name,
 				UID:                cj.UID,
@@ -212,13 +259,32 @@ func (s *Service) Trigger(ctx context.Context, cluster, namespace, name string) 
 				BlockOwnerDeletion: &yes,
 			}},
 		},
-		Spec: *spec,
+		Spec: *cj.Spec.JobTemplate.Spec.DeepCopy(),
 	}
-	created, err := client.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{})
-	if err != nil {
-		return "", err
+}
+
+// manualJobName builds a DNS-1123 name of at most 63 characters.
+// Job objects store that name in a label, so the CronJob controller's 52-character
+// budget does not apply, but the 63-character label limit does.
+func manualJobName(cronName string, now time.Time) (string, error) {
+	suffix := fmt.Sprintf("-%x", now.UnixNano())
+	maxBase := 63 - len(suffix)
+	if maxBase < 1 {
+		return "", invalidf("cannot build a job name")
 	}
-	return created.Name, nil
+	base := cronName
+	if len(base) > maxBase {
+		base = base[:maxBase]
+	}
+	base = strings.TrimRight(base, "-.")
+	if base == "" || !validCronJobName(base) {
+		base = "job"
+	}
+	name := base + suffix
+	if len(name) > 63 || !validCronJobName(name) {
+		return "", invalidf("cannot build a job name")
+	}
+	return name, nil
 }
 
 func (s *Service) mutate(ctx context.Context, cluster, namespace, name string, fn func(*batchv1.CronJob) error) (View, error) {
@@ -249,8 +315,8 @@ func (s *Service) mutate(ctx context.Context, cluster, namespace, name string, f
 }
 
 func (s *Service) prepare(ctx context.Context, cluster, namespace, name string) (store.Cluster, kubernetes.Interface, error) {
-	if !nsName.MatchString(namespace) || !nsName.MatchString(name) {
-		return store.Cluster{}, nil, fmt.Errorf("invalid namespace or name")
+	if !validNamespace(namespace) || !validCronJobName(name) {
+		return store.Cluster{}, nil, invalidf("invalid namespace or name")
 	}
 	c, client, err := s.client(ctx, cluster)
 	if err != nil {
@@ -277,7 +343,7 @@ func (s *Service) client(ctx context.Context, name string) (store.Cluster, kuber
 func (s *Service) namespaces(c store.Cluster, namespace string) ([]string, error) {
 	allowed := splitAllow(c.NamespaceAllowlist)
 	if len(allowed) == 0 {
-		return nil, fmt.Errorf("cluster %s has an empty namespace allow-list", c.Name)
+		return nil, invalidf("cluster %s has an empty namespace allow-list", c.Name)
 	}
 	star := false
 	for _, a := range allowed {
@@ -300,14 +366,14 @@ func (s *Service) namespaces(c store.Cluster, namespace string) ([]string, error
 func allow(c store.Cluster, namespace string) error {
 	allowed := splitAllow(c.NamespaceAllowlist)
 	if len(allowed) == 0 {
-		return fmt.Errorf("cluster %s has an empty namespace allow-list", c.Name)
+		return invalidf("cluster %s has an empty namespace allow-list", c.Name)
 	}
 	for _, a := range allowed {
 		if a == "*" || a == namespace {
 			return nil
 		}
 	}
-	return fmt.Errorf("namespace %s is outside the allow-list", namespace)
+	return invalidf("namespace %s is outside the allow-list", namespace)
 }
 
 func splitAllow(s string) []string {
@@ -321,34 +387,68 @@ func splitAllow(s string) []string {
 	return out
 }
 
-// ValidateSchedule checks the Kubernetes cron dialect (5 fields, @macros, or TZ= prefix).
-// It deliberately does not accept Quartz 6-field expressions.
+// ValidateSchedule checks the cron dialect the API server actually admits.
+// That is robfig's standard parser: 5 fields, or @yearly / @annually / @monthly /
+// @weekly / @daily / @midnight / @hourly / @every <duration>. Quartz (6 fields, `?`)
+// is rejected. Since Kubernetes 1.29 the schedule string must not contain TZ or
+// CRON_TZ; set spec.timeZone instead. ParseStandard panics on a few malformed
+// values, so the recover matches the API server's parser wrapper.
 func ValidateSchedule(schedule string) error {
 	s := strings.TrimSpace(schedule)
 	if s == "" {
-		return fmt.Errorf("schedule is required")
+		return invalidf("schedule is required")
 	}
-	if strings.HasPrefix(s, "TZ=") || strings.HasPrefix(s, "CRON_TZ=") {
-		parts := strings.SplitN(s, " ", 2)
-		if len(parts) != 2 {
-			return fmt.Errorf("timezone prefix must be followed by a 5-field cron")
-		}
-		s = strings.TrimSpace(parts[1])
+	if strings.Contains(s, "TZ") {
+		return invalidf("schedule must not contain TZ or CRON_TZ; set timeZone instead")
 	}
-	switch s {
-	case "@yearly", "@annually", "@monthly", "@weekly", "@daily", "@midnight", "@hourly":
-		return nil
-	}
-	if strings.HasPrefix(s, "@every ") && len(strings.TrimPrefix(s, "@every ")) > 0 {
-		return nil
-	}
-	if strings.HasPrefix(s, "@") {
-		return fmt.Errorf("unsupported schedule macro %q", s)
-	}
-	if n := len(strings.Fields(s)); n != 5 {
-		return fmt.Errorf("kubernetes CronJob schedule uses 5 fields (min hour dom month dow), got %d", n)
+	if err := parseStandard(s); err != nil {
+		return invalidf("kubernetes CronJob schedule is 5 fields or a standard macro, not Quartz: %s", err.Error())
 	}
 	return nil
+}
+
+func parseStandard(schedule string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("invalid schedule format: %v", r)
+		}
+	}()
+	_, err = cron.ParseStandard(schedule)
+	return err
+}
+
+func validateTimeZone(tz string) error {
+	if strings.EqualFold(tz, "Local") {
+		return invalidf("timeZone must be an IANA name, not Local")
+	}
+	if strings.Contains(tz, "//") || strings.HasPrefix(tz, "/") || strings.HasSuffix(tz, "/") {
+		return invalidf("invalid timeZone %q", tz)
+	}
+	for _, part := range strings.Split(tz, "/") {
+		if part == "." || part == ".." || strings.HasPrefix(part, "-") || !tzPart.MatchString(part) {
+			return invalidf("invalid timeZone %q", tz)
+		}
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return invalidf("invalid timeZone %q", tz)
+	}
+	return nil
+}
+
+func validNamespace(ns string) bool {
+	return len(ns) > 0 && len(ns) <= 63 && dns1123Label.MatchString(ns)
+}
+
+func validCronJobName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, part := range strings.Split(name, ".") {
+		if len(part) > 63 || !dns1123Label.MatchString(part) {
+			return false
+		}
+	}
+	return true
 }
 
 func toView(cj *batchv1.CronJob) View {
@@ -356,6 +456,7 @@ func toView(cj *batchv1.CronJob) View {
 		Name:                       cj.Name,
 		Namespace:                  cj.Namespace,
 		Schedule:                   cj.Spec.Schedule,
+		TimeZone:                   deref(cj.Spec.TimeZone),
 		ConcurrencyPolicy:          string(cj.Spec.ConcurrencyPolicy),
 		SuccessfulJobsHistoryLimit: cj.Spec.SuccessfulJobsHistoryLimit,
 		FailedJobsHistoryLimit:     cj.Spec.FailedJobsHistoryLimit,
@@ -373,4 +474,11 @@ func toView(cj *batchv1.CronJob) View {
 		v.LastSuccessfulTime = &t
 	}
 	return v
+}
+
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }

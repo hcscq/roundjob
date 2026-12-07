@@ -2,7 +2,10 @@ package cronjob
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -110,13 +113,70 @@ func TestListSuspendTriggerEdit(t *testing.T) {
 }
 
 func TestValidateSchedule(t *testing.T) {
-	if err := ValidateSchedule("0 2 * * *"); err != nil {
+	for _, ok := range []string{"0 2 * * *", "@daily", "@hourly", "@every 1h", "*/5 * * * *"} {
+		if err := ValidateSchedule(ok); err != nil {
+			t.Fatalf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "0 0/1 * * * ?", "* * * * * *", "61 * * * *", "@every nope", "@reboot", "TZ=UTC 0 2 * * *", "CRON_TZ=UTC 0 2 * * *"} {
+		if err := ValidateSchedule(bad); err == nil {
+			t.Fatalf("expected rejection of %q", bad)
+		}
+		var input *InputError
+		if !errors.As(ValidateSchedule(bad), &input) {
+			t.Fatalf("%q: want InputError, got %v", bad, ValidateSchedule(bad))
+		}
+	}
+}
+
+func TestUpdateTimeZoneAndKeepScheduleOnReject(t *testing.T) {
+	cs := fake.NewSimpleClientset(sampleCron("jobs", "nightly", "0 2 * * *"))
+	svc := testService(t, cs, "jobs")
+	ctx := context.Background()
+	tz := "UTC"
+	view, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{TimeZone: &tz})
+	if err != nil || view.TimeZone != "UTC" {
+		t.Fatalf("%+v %v", view, err)
+	}
+	bad := "TZ=UTC 0 3 * * *"
+	if _, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{Schedule: &bad}); err == nil {
+		t.Fatal("TZ= prefix must be rejected; set timeZone instead")
+	}
+	view, err = svc.Get(ctx, "dev", "jobs", "nightly")
+	if err != nil || view.Schedule != "0 2 * * *" || view.TimeZone != "UTC" {
+		t.Fatalf("rejected edit changed the object: %+v %v", view, err)
+	}
+	local := "Local"
+	if _, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{TimeZone: &local}); err == nil {
+		t.Fatal("Local is not an IANA timeZone")
+	}
+	policy := "Sometimes"
+	if _, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{ConcurrencyPolicy: &policy}); err == nil {
+		t.Fatal("expected concurrency rejection")
+	}
+}
+
+func TestDottedNameAndManualJobName(t *testing.T) {
+	cs := fake.NewSimpleClientset(sampleCron("jobs", "nightly.backup", "@daily"))
+	svc := testService(t, cs, "jobs")
+	ctx := context.Background()
+	view, err := svc.Get(ctx, "dev", "jobs", "nightly.backup")
+	if err != nil || view.Schedule != "@daily" {
+		t.Fatalf("%+v %v", view, err)
+	}
+	if _, err := svc.Get(ctx, "dev", "Not_A_Namespace", "nightly.backup"); err == nil {
+		t.Fatal("expected invalid namespace")
+	}
+	now := time.Unix(0, 1_700_000_000_000_000_000)
+	name, err := manualJobName(strings.Repeat("a", 60), now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateSchedule("@daily"); err != nil {
-		t.Fatal(err)
+	if len(name) > 63 || !validCronJobName(name) {
+		t.Fatalf("job name %q len %d", name, len(name))
 	}
-	if err := ValidateSchedule("0 0/1 * * * ?"); err == nil {
-		t.Fatal("expected quartz rejection")
+	dotted, err := manualJobName("nightly.backup", now)
+	if err != nil || !strings.HasPrefix(dotted, "nightly.backup-") || !validCronJobName(dotted) {
+		t.Fatalf("%q %v", dotted, err)
 	}
 }
