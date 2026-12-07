@@ -26,11 +26,12 @@ import (
 )
 
 // Executor is the subset of the XXL client the scheduler needs.
+// appName is sent as XXL-JOB-APPNAME. xxl-job-core 3.5.0 requires it.
 type Executor interface {
-	Beat(ctx context.Context, addr string) error
-	Run(ctx context.Context, addr string, p xxl.TriggerParam) (int, string, error)
-	Kill(ctx context.Context, addr string, jobID int64) (int, string, error)
-	FetchLog(ctx context.Context, addr string, p xxl.LogParam) (xxl.LogResult, error)
+	Beat(ctx context.Context, addr, appName string) error
+	Run(ctx context.Context, addr, appName string, p xxl.TriggerParam) (int, string, error)
+	Kill(ctx context.Context, addr, appName string, jobID int64) (int, string, error)
+	FetchLog(ctx context.Context, addr, appName string, p xxl.LogParam) (xxl.LogResult, error)
 }
 
 // Locks is the Redis NX trigger lock.
@@ -324,7 +325,7 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 			continue
 		}
 		addr = chosen
-		runCode, runMsg, runErr := s.exec.Run(ctx, chosen, xxl.TriggerParam{
+		runCode, runMsg, runErr := s.exec.Run(ctx, chosen, j.AppName, xxl.TriggerParam{
 			JobID:                 j.ID,
 			ExecutorHandler:       j.ExecutorHandler,
 			ExecutorParams:        param,
@@ -364,7 +365,7 @@ func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (st
 	if j.RouteStrategy == job.RouteFailover {
 		var b strings.Builder
 		for _, addr := range addrs {
-			if err := s.exec.Beat(ctx, addr); err != nil {
+			if err := s.exec.Beat(ctx, addr, j.AppName); err != nil {
 				fmt.Fprintf(&b, "%s beat failed: %s\n", addr, err.Error())
 				continue
 			}
@@ -421,7 +422,7 @@ func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) 
 	if row.ExecutorAddress == "" {
 		return xxl.CodeFail, "log has no executor address", nil
 	}
-	return s.exec.Kill(ctx, row.ExecutorAddress, row.JobID)
+	return s.exec.Kill(ctx, row.ExecutorAddress, row.AppName, row.JobID)
 }
 
 // ExecutorLog proxies /log. fromLineNum is the executor's cursor.
@@ -436,8 +437,9 @@ func (s *Scheduler) ExecutorLog(ctx context.Context, logID int64, fromLineNum in
 	if fromLineNum <= 0 {
 		fromLineNum = 1
 	}
-	return s.exec.FetchLog(ctx, row.ExecutorAddress, xxl.LogParam{
+	return s.exec.FetchLog(ctx, row.ExecutorAddress, row.AppName, xxl.LogParam{
 		LogDateTim:  row.TriggerTimeMs,
+		LogDateTime: row.TriggerTimeMs,
 		LogID:       row.ID,
 		FromLineNum: fromLineNum,
 	})

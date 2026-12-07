@@ -91,6 +91,14 @@ go test ./...
 
 PostgreSQL 仓库测试在设置 `ROUNDJOB_TEST_DATABASE_URL` 后运行，默认 `go test ./...` 会跳过它。
 
+官方 xxl-job-core 3.5.0 联测不在 `go test ./...` 里，需要 Docker。它会拉起 dev compose、一个只依赖 `xxl-job-core` 的执行器，然后跑注册、触发、回调、`idleBeat`、终止、拉日志和 `registryRemove`。stub 的 `--profile demo` 不受影响。
+
+```bash
+bash scripts/xxl-core-it.sh
+```
+
+说明和 3.5.0 与 2.x 的差异见 [docs/xxl-core-it.md](docs/xxl-core-it.md)。3.5.0 的触发路径是 `/trigger`，回调体是 `callbackList`，执行器要求 `XXL-JOB-APPNAME`。
+
 ## Helm
 
 ```bash
@@ -125,7 +133,7 @@ RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP co
 
 `APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` is not implemented. Expired registry keys are not routed to.
 
-The default executor trigger path is `/run`. Verify `/run` versus `/trigger` for the xxl-job-core version you run, and set `ROUNDJOB_EXECUTOR_TRIGGER_PATH` if needed. Callbacks and log fetches use the historical field `logDateTim`. Trigger bodies use `logDateTime`.
+The default executor trigger path is `/run` (xxl-job-core 2.x). xxl-job-core 3.5.0 uses `/trigger`, wraps callbacks as `{"callbackList":[...]}` with `logDateTime`, returns log payloads in `data`, and requires the `XXL-JOB-APPNAME` header on executor calls. RoundJob accepts both callback shapes and sends both log date spellings. Set `ROUNDJOB_EXECUTOR_TRIGGER_PATH=/trigger` for 3.5.0. `bash scripts/xxl-core-it.sh` runs that stack.
 
 Production refuses to start with an empty access token unless `ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true`. Secrets never go into Postgres: kubeconfig is a file path or the in-cluster service account.
 

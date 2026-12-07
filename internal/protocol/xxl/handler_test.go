@@ -85,3 +85,41 @@ func TestRegistryAndToken(t *testing.T) {
 		t.Fatalf("callback: %s", rec.Body.String())
 	}
 }
+
+func TestCallbackListFromCore35(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	st := redisstate.New(rdb, time.Minute)
+	got := &captureCB{}
+	h := &Handler{Registry: st, TTL: time.Minute, Token: "sekret", Callback: got}
+	r := chi.NewRouter()
+	r.Route("/xxl-job-admin", func(r chi.Router) {
+		r.Use(h.CheckToken)
+		h.Mount(r)
+	})
+
+	// xxl-job-core 3.5.0 AdminBiz.callback posts CallbackRequest, not a raw array.
+	// The trigger time field is logDateTime (the 2.x logDateTim typo was removed).
+	body := []byte(`{"callbackList":[{"logId":9,"logDateTime":1700000000000,"handleCode":200,"handleMsg":"core-it ok"}]}`)
+	req := httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/callback", bytes.NewReader(body))
+	req.Header.Set(HeaderAccessToken, "sekret")
+	req.Header.Set(HeaderAppName, "core-executor")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":200`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`"data":null`)) {
+		t.Fatalf("callbackList: %s", rec.Body.String())
+	}
+	if len(got.items) != 1 || got.items[0].LogID != 9 || got.items[0].LogDateTime != 1700000000000 || got.items[0].HandleMsg != "core-it ok" {
+		t.Fatalf("parsed %+v", got.items)
+	}
+
+	// A wrapper with no list is not a 2.x array and is not a 3.5 callback.
+	req = httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/callback", bytes.NewReader([]byte(`{"logId":1}`)))
+	req.Header.Set(HeaderAccessToken, "sekret")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":500`)) {
+		t.Fatalf("bare object should fail: %s", rec.Body.String())
+	}
+}

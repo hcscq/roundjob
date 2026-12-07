@@ -25,7 +25,7 @@ type fakeExec struct {
 	fail  map[string]bool
 }
 
-func (f *fakeExec) Beat(_ context.Context, addr string) error {
+func (f *fakeExec) Beat(_ context.Context, addr, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.beats = append(f.beats, addr)
@@ -35,7 +35,7 @@ func (f *fakeExec) Beat(_ context.Context, addr string) error {
 	return nil
 }
 
-func (f *fakeExec) Run(_ context.Context, addr string, p xxl.TriggerParam) (int, string, error) {
+func (f *fakeExec) Run(_ context.Context, addr, _ string, p xxl.TriggerParam) (int, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs = append(f.runs, p)
@@ -45,11 +45,11 @@ func (f *fakeExec) Run(_ context.Context, addr string, p xxl.TriggerParam) (int,
 	return xxl.CodeSuccess, "ok", nil
 }
 
-func (f *fakeExec) Kill(context.Context, string, int64) (int, string, error) {
+func (f *fakeExec) Kill(context.Context, string, string, int64) (int, string, error) {
 	return xxl.CodeSuccess, "", nil
 }
 
-func (f *fakeExec) FetchLog(context.Context, string, xxl.LogParam) (xxl.LogResult, error) {
+func (f *fakeExec) FetchLog(context.Context, string, string, xxl.LogParam) (xxl.LogResult, error) {
 	return xxl.LogResult{FromLineNum: 1, ToLineNum: 1, LogContent: "line", IsEnd: true}, nil
 }
 
