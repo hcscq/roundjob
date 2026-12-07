@@ -1,3 +1,6 @@
+# Local development stack only. The database password, admin/admin login,
+# roundjob-dev-token, and roundjob-dev-session-secret below are compose
+# defaults for this machine. They are not production secrets.
 name: roundjob
 
 services:

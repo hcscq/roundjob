@@ -123,7 +123,7 @@ go run ./cmd/scheduler
 
 RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP contract. PostgreSQL holds apps, jobs, dispatch logs, a small RBAC schema, and Kubernetes connection references. Redis holds the executor registry with TTL, the `lock:trigger:{jobId}:{fireTimeMs}` slot lock, and the round-robin cursors. Every replica runs the API, the XXL protocol, the scheduler tick, and the CronJob management plane. There is no leader election.
 
-`APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. Expired registry keys are not routed to.
+`APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` is not implemented. Expired registry keys are not routed to.
 
 The default executor trigger path is `/run`. Verify `/run` versus `/trigger` for the xxl-job-core version you run, and set `ROUNDJOB_EXECUTOR_TRIGGER_PATH` if needed. Callbacks and log fetches use the historical field `logDateTim`. Trigger bodies use `logDateTime`.
 
