@@ -16,6 +16,7 @@ import (
 
 	"github.com/roundjob/roundjob/internal/auth"
 	"github.com/roundjob/roundjob/internal/config"
+	"github.com/roundjob/roundjob/internal/job"
 	"github.com/roundjob/roundjob/internal/k8s/cronjob"
 	"github.com/roundjob/roundjob/internal/metrics"
 	"github.com/roundjob/roundjob/internal/protocol/xxl"
@@ -31,15 +32,17 @@ type userKey struct{}
 
 // Server is one stateless replica.
 type Server struct {
-	cfg     config.Config
-	log     *slog.Logger
-	repo    store.Repository
-	state   *redisstate.State
-	sched   *scheduler.Scheduler
-	k8s     *cronjob.Service
-	metrics *metrics.Metrics
-	authn   *auth.Authenticator
-	xxl     *xxl.Handler
+	cfg        config.Config
+	log        *slog.Logger
+	repo       store.Repository
+	state      *redisstate.State
+	sched      *scheduler.Scheduler
+	k8s        *cronjob.Service
+	k8sPolicy  cronjob.Policy
+	addrPolicy job.AddressPolicy
+	metrics    *metrics.Metrics
+	authn      *auth.Authenticator
+	xxl        *xxl.Handler
 }
 
 // Dependencies are the process collaborators.
@@ -60,9 +63,16 @@ func New(d Dependencies) *Server {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
+	dir, _ := d.Config.KubeconfigDirectory()
+	addrPolicy, err := d.Config.AddressPolicy()
+	if err != nil {
+		addrPolicy = job.RejectAllAddresses()
+	}
 	return &Server{
 		cfg: d.Config, log: d.Logger, repo: d.Repo, state: d.State, sched: d.Sched,
 		k8s: d.K8s, metrics: d.Metrics, authn: d.Auth, xxl: d.XXL,
+		k8sPolicy:  cronjob.Policy{KubeconfigDir: dir, AllowInCluster: d.Config.K8sInCluster},
+		addrPolicy: addrPolicy,
 	}
 }
 
@@ -131,9 +141,11 @@ func (s *Server) Handler() http.Handler {
 		r.Use(s.require(""))
 		r.With(s.require("k8s:read")).Get("/clusters", s.listClusters)
 		r.With(s.require("k8s:read")).Get("/clusters/{name}", s.getCluster)
-		r.With(s.require("k8s:write")).Post("/clusters", s.createCluster)
-		r.With(s.require("k8s:write")).Put("/clusters/{name}", s.updateCluster)
-		r.With(s.require("k8s:write")).Delete("/clusters/{name}", s.deleteCluster)
+		// Connection fields can load credentials or widen the namespace cap.
+		// k8s:write stays on CronJob edits. k8s:admin is satisfied by ADMIN's "*".
+		r.With(s.require("k8s:admin")).Post("/clusters", s.createCluster)
+		r.With(s.require("k8s:admin")).Put("/clusters/{name}", s.updateCluster)
+		r.With(s.require("k8s:admin")).Delete("/clusters/{name}", s.deleteCluster)
 
 		r.With(s.require("k8s:read")).Get("/cron/next", s.cronJobNext)
 		r.With(s.require("k8s:read")).Get("/cronjobs", s.listCronJobs)

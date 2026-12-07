@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/roundjob/roundjob/internal/store"
 )
 
@@ -57,5 +59,56 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	}
 	if err := s.DeleteApp(ctx, name); !errors.Is(err, store.ErrInUse) {
 		t.Fatalf("fk: %v", err)
+	}
+	_, err = s.CreateJob(ctx, store.Job{
+		AppName: "missing-app", JobDesc: "orphan", Cron: "0 * * * * ?", RouteStrategy: "APP_ROUND",
+		BlockStrategy: "SERIAL_EXECUTION", ExecutorHandler: "demo", GlueType: "BEAN", MisfireStrategy: "DO_NOTHING",
+	})
+	if !errors.Is(err, store.ErrInvalidReference) {
+		t.Fatalf("missing parent: %v", err)
+	}
+
+	clusterName := "pgcluster"
+	_, _ = s.pool.Exec(ctx, `DELETE FROM k8s_clusters WHERE name=$1`, clusterName)
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DELETE FROM k8s_clusters WHERE name=$1`, clusterName)
+	})
+	first, err := s.UpsertClusterByName(ctx, store.Cluster{
+		Name: clusterName, KubeconfigPath: "/var/run/roundjob/kubeconfig", NamespaceAllowlist: "jobs",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.UpsertClusterByName(ctx, store.Cluster{
+		Name: clusterName, KubeconfigPath: "/tmp/evil", NamespaceAllowlist: "*", InCluster: true, APIServer: "https://evil.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != first.ID || second.NamespaceAllowlist != "jobs" || second.KubeconfigPath != first.KubeconfigPath || second.InCluster || second.APIServer != "" {
+		t.Fatalf("upsert overwrote the row: %+v", second)
+	}
+}
+
+func TestMapErrForeignKeyDirection(t *testing.T) {
+	missing := &pgconn.PgError{
+		Code:    "23503",
+		Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`,
+		Detail:  `Key (app_name)=(missing) is not present in table "apps".`,
+	}
+	if !errors.Is(mapErr(missing), store.ErrInvalidReference) {
+		t.Fatalf("insert fk: %v", mapErr(missing))
+	}
+	inUse := &pgconn.PgError{
+		Code:    "23503",
+		Message: `update or delete on table "apps" violates foreign key constraint "jobs_app_name_fkey"`,
+		Detail:  `Key (app_name)=(billing) is still referenced from table "jobs".`,
+	}
+	if !errors.Is(mapErr(inUse), store.ErrInUse) || errors.Is(mapErr(inUse), store.ErrInvalidReference) {
+		t.Fatalf("delete fk: %v", mapErr(inUse))
+	}
+	prefixOnly := &pgconn.PgError{Code: "23503", Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`}
+	if !errors.Is(mapErr(prefixOnly), store.ErrInvalidReference) {
+		t.Fatalf("prefix: %v", mapErr(prefixOnly))
 	}
 }

@@ -81,6 +81,12 @@ func main() {
 	state := redisstate.New(rdb, cfg.RegistryTTL)
 	met := metrics.New()
 	exec := xxl.NewClient(cfg.AccessToken, cfg.TriggerPath, cfg.ExecutorHTTPTimeout)
+	addrPolicy, err := cfg.AddressPolicy()
+	if err != nil {
+		logger.Error("executor address allowlist", "err", err)
+		os.Exit(1)
+	}
+	exec.SetAddressPolicy(addrPolicy)
 	sched := scheduler.New(scheduler.Options{
 		Repo: repo, Locks: state, Cursors: state, Directory: state, Exec: exec,
 		Metrics: met, Logger: logger, Location: loc, LockTTL: cfg.TriggerLockTTL, InstanceID: cfg.InstanceID,
@@ -90,7 +96,13 @@ func main() {
 	}
 	var k8sSvc *cronjob.Service
 	if cfg.K8sEnabled {
-		k8sSvc = cronjob.New(repo, cronjob.RealFactory)
+		dir, err := cfg.KubeconfigDirectory()
+		if err != nil {
+			logger.Error("kubeconfig directory", "err", err)
+			os.Exit(1)
+		}
+		policy := cronjob.Policy{KubeconfigDir: dir, AllowInCluster: cfg.K8sInCluster}
+		k8sSvc = cronjob.New(repo, cronjob.RealFactory(policy), cfg.K8sNamespaceAllowlist)
 	}
 	authenticator := auth.New(repo, secret, cfg.SessionTTL)
 	srv := api.New(api.Dependencies{
@@ -190,12 +202,22 @@ func upsertDefaultCluster(ctx context.Context, repo store.Repository, cfg config
 	if cfg.K8sKubeconfig == "" && !cfg.K8sInCluster {
 		return nil
 	}
-	_, err := repo.UpsertClusterByName(ctx, store.Cluster{
+	dir, err := cfg.KubeconfigDirectory()
+	if err != nil {
+		return err
+	}
+	cluster := store.Cluster{
 		Name:               cfg.K8sDefaultCluster,
 		KubeconfigPath:     cfg.K8sKubeconfig,
 		InCluster:          cfg.K8sInCluster,
 		NamespaceAllowlist: cfg.K8sNamespaceAllowlist,
-	})
+	}
+	if err := cronjob.ValidateConnection(cronjob.Policy{KubeconfigDir: dir, AllowInCluster: cfg.K8sInCluster}, cluster); err != nil {
+		return err
+	}
+	// Insert only. A later restart must not overwrite a console edit.
+	// The process allow-list is still enforced when CronJobs are listed.
+	_, err = repo.UpsertClusterByName(ctx, cluster)
 	return err
 }
 

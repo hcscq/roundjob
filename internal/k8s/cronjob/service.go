@@ -44,14 +44,17 @@ func invalidf(format string, args ...any) error {
 type Factory func(store.Cluster) (kubernetes.Interface, error)
 
 // Service serves the /k8s/cronjobs API.
+// namespaceCap is ROUNDJOB_K8S_NAMESPACE_ALLOWLIST. It is a hard upper bound
+// intersected with each cluster row, including rows saved as "*".
 type Service struct {
-	repo    store.Repository
-	factory Factory
+	repo         store.Repository
+	factory      Factory
+	namespaceCap string
 }
 
-// New wires the control plane.
-func New(repo store.Repository, factory Factory) *Service {
-	return &Service{repo: repo, factory: factory}
+// New wires the control plane. namespaceCap is the process allow-list.
+func New(repo store.Repository, factory Factory, namespaceCap string) *Service {
+	return &Service{repo: repo, factory: factory, namespaceCap: namespaceCap}
 }
 
 // View is the console projection of a CronJob. It is not an XXL job.
@@ -323,7 +326,7 @@ func (s *Service) prepare(ctx context.Context, cluster, namespace, name string) 
 	if err != nil {
 		return store.Cluster{}, nil, err
 	}
-	if err := allow(c, namespace); err != nil {
+	if err := s.allow(c, namespace); err != nil {
 		return store.Cluster{}, nil, err
 	}
 	return c, client, nil
@@ -342,35 +345,36 @@ func (s *Service) client(ctx context.Context, name string) (store.Cluster, kuber
 }
 
 func (s *Service) namespaces(c store.Cluster, namespace string) ([]string, error) {
-	allowed := splitAllow(c.NamespaceAllowlist)
-	if len(allowed) == 0 {
-		return nil, invalidf("cluster %s has an empty namespace allow-list", c.Name)
-	}
-	star := false
-	for _, a := range allowed {
-		if a == "*" {
-			star = true
-		}
+	all, names, err := EffectiveAllow(s.namespaceCap, c.NamespaceAllowlist)
+	if err != nil {
+		return nil, err
 	}
 	if namespace == "" {
-		if star {
+		if all {
 			return []string{""}, nil
 		}
-		return allowed, nil
+		return names, nil
 	}
-	if err := allow(c, namespace); err != nil {
+	if err := allowNames(all, names, namespace); err != nil {
 		return nil, err
 	}
 	return []string{namespace}, nil
 }
 
-func allow(c store.Cluster, namespace string) error {
-	allowed := splitAllow(c.NamespaceAllowlist)
-	if len(allowed) == 0 {
-		return invalidf("cluster %s has an empty namespace allow-list", c.Name)
+func (s *Service) allow(c store.Cluster, namespace string) error {
+	all, names, err := EffectiveAllow(s.namespaceCap, c.NamespaceAllowlist)
+	if err != nil {
+		return err
 	}
-	for _, a := range allowed {
-		if a == "*" || a == namespace {
+	return allowNames(all, names, namespace)
+}
+
+func allowNames(all bool, names []string, namespace string) error {
+	if all {
+		return nil
+	}
+	for _, n := range names {
+		if n == namespace {
 			return nil
 		}
 	}

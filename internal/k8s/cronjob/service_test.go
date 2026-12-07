@@ -26,7 +26,7 @@ func testService(t *testing.T, cs kubernetes.Interface, allow string) *Service {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil })
+	return New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil }, allow)
 }
 
 func sampleCron(ns, name, schedule string) *batchv1.CronJob {
@@ -288,6 +288,30 @@ func TestUpdateTimeZoneAndKeepScheduleOnReject(t *testing.T) {
 	policy := "Sometimes"
 	if _, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{ConcurrencyPolicy: &policy}); err == nil {
 		t.Fatal("expected concurrency rejection")
+	}
+}
+
+func TestProcessCapNarrowsStoredStar(t *testing.T) {
+	cs := fake.NewSimpleClientset(
+		sampleCron("jobs", "nightly", "0 2 * * *"),
+		sampleCron("kube-system", "noise", "0 3 * * *"),
+	)
+	repo := mem.New()
+	if _, err := repo.CreateCluster(context.Background(), store.Cluster{
+		Name: "dev", KubeconfigPath: "/var/run/roundjob/kubeconfig", NamespaceAllowlist: "*",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil }, "jobs")
+	items, err := svc.List(context.Background(), "dev", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Namespace != "jobs" || items[0].Name != "nightly" {
+		t.Fatalf("stored * widened past the process cap: %+v", items)
+	}
+	if _, err := svc.List(context.Background(), "dev", "kube-system"); err == nil {
+		t.Fatal("process cap must reject kube-system even when the row is *")
 	}
 }
 

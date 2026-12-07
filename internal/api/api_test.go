@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +50,7 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 		RegistryTTL: 2 * time.Second, TriggerLockTTL: time.Minute,
 		ExecutorHTTPTimeout: 2 * time.Second, Timezone: "UTC",
 		K8sEnabled: true, InstanceID: "api-test",
+		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: "/var/run/roundjob",
 		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -70,7 +74,7 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 			}}},
 		},
 	})
-	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil })
+	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil }, cfg.K8sNamespaceAllowlist)
 	srv := New(Dependencies{
 		Config: cfg, Logger: logger, Repo: repo, State: st, Sched: sched, K8s: k8s, Metrics: met, Auth: authn,
 		XXL: &xxl.Handler{Registry: st, TTL: cfg.RegistryTTL, Token: cfg.AccessToken, Callback: sched, Metrics: met},
@@ -230,7 +234,8 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
 		ExecutorHTTPTimeout: time.Second, Timezone: "UTC",
 		K8sEnabled: true, InstanceID: "api-test",
-		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+		K8sNamespaceAllowlist: "*",
+		SessionTTL:            time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
@@ -249,7 +254,7 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 			FailedJobsHistoryLimit:     &failedLimit,
 		},
 	})
-	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil })
+	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil }, cfg.K8sNamespaceAllowlist)
 	if _, err := repo.CreateCluster(context.Background(), store.Cluster{
 		Name: "dev", KubeconfigPath: "/var/run/roundjob/kubeconfig", NamespaceAllowlist: "jobs",
 	}); err != nil {
@@ -398,6 +403,211 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 	if strings.Contains(text, `successfulJobsHistoryLimit" type="number" min="0" max="100" value="3"`) ||
 		strings.Contains(text, `failedJobsHistoryLimit" type="number" min="0" max="100" value="1"`) {
 		t.Fatal("cronjob form still hardcodes history limits")
+	}
+}
+
+func TestSecurityFixes(t *testing.T) {
+	repo := mem.New()
+	dir := t.TempDir()
+	kubeconfig := filepath.Join(dir, "kube.config")
+	if err := os.WriteFile(kubeconfig, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: https://legitimate.example:6443
+    insecure-skip-tls-verify: true
+users:
+- name: u
+  user:
+    token: secret-token
+contexts:
+- name: c
+  context:
+    cluster: c
+    user: u
+current-context: c
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
+		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
+		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
+		ExecutorHTTPTimeout: time.Second, Timezone: "UTC",
+		K8sEnabled: true, InstanceID: "api-test",
+		K8sNamespaceAllowlist: "jobs", K8sKubeconfigDir: dir,
+		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []struct{ name, pass, role string }{
+		{"operator", "operator-pass", "OPERATOR"},
+		{"viewer", "viewer-pass", "VIEWER"},
+	} {
+		hash, err := bcrypt.GenerateFromPassword([]byte(user.pass), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.CreateUser(context.Background(), user.name, string(hash), user.role); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	cs := fake.NewSimpleClientset(&batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "jobs"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 2 * * *"},
+	})
+	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil }, cfg.K8sNamespaceAllowlist)
+	srv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: repo, K8s: k8s, Metrics: metrics.New(),
+		Auth: auth.New(repo, secret, time.Hour), XXL: &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+	op := login(t, admin.URL, "operator", "operator-pass")
+	viewer := login(t, admin.URL, "viewer", "viewer-pass")
+
+	status, raw := do(t, http.MethodPost, admin.URL+"/k8s/clusters", op, map[string]any{
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "*", "inCluster": true,
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("operator cluster create %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
+		"name": "dev", "kubeconfigPath": filepath.Join(dir, "..", "escape"), "namespaceAllowlist": "jobs",
+	})
+	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("escape")) {
+		t.Fatalf("path escape %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
+		"name": "dev", "inCluster": true, "namespaceAllowlist": "*",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("in-cluster without process flag %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
+		"name": "dev", "kubeconfigPath": kubeconfig, "apiServer": "https://evil.example", "namespaceAllowlist": "jobs",
+	})
+	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("legitimate")) || bytes.Contains(raw, []byte("secret-token")) || bytes.Contains(raw, []byte(kubeconfig)) {
+		t.Fatalf("apiServer retarget %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "*",
+	})
+	if status != http.StatusCreated || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+		t.Fatalf("create leaked path %d %s", status, raw)
+	}
+	var created struct {
+		KubeconfigConfigured bool   `json:"kubeconfigConfigured"`
+		NamespaceAllowlist   string `json:"namespaceAllowlist"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	if !created.KubeconfigConfigured || created.NamespaceAllowlist != "jobs" {
+		t.Fatalf("star was not capped: %+v", created)
+	}
+	status, raw = do(t, http.MethodGet, admin.URL+"/k8s/clusters", viewer, nil)
+	if status != http.StatusOK || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+		t.Fatalf("viewer list %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/clusters/dev", token, map[string]any{
+		"namespaceAllowlist": "jobs", "kubeconfigPath": "",
+	})
+	if status != http.StatusOK || bytes.Contains(raw, []byte(kubeconfig)) {
+		t.Fatalf("update %d %s", status, raw)
+	}
+	stored, err := repo.GetClusterByName(context.Background(), "dev")
+	if err != nil || stored.KubeconfigPath != kubeconfig {
+		t.Fatalf("blank path wiped the file: %+v %v", stored, err)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/cronjobs/dev/jobs/nightly/suspend", op, map[string]any{})
+	if status != http.StatusOK {
+		t.Fatalf("operator cronjob write %d %s", status, raw)
+	}
+
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", op, map[string]any{
+		"appName": "billing", "title": "Billing", "addressType": 0,
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("operator auto app %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", op, map[string]any{
+		"appName": "manual", "title": "Manual", "addressType": 1, "addressList": "http://10.0.0.8:9999/",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("operator manual %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
+		"appName": "manual", "title": "Manual", "addressType": 1, "addressList": "http://169.254.169.254/latest/meta-data/",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("metadata address %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
+		"appName": "manual", "title": "Manual", "addressType": 1, "addressList": "http://10.0.0.8:9999/",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("admin manual %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPut, admin.URL+"/api/apps/manual", op, map[string]any{
+		"appName": "manual", "title": "Renamed", "addressType": 1, "addressList": "http://10.0.0.8:9999/",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("operator rename manual app %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPut, admin.URL+"/api/apps/manual", op, map[string]any{
+		"appName": "manual", "title": "Renamed", "addressType": 1, "addressList": "http://192.168.1.9:9999/",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("operator retarget %d %s", status, raw)
+	}
+
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/jobs", token, map[string]any{
+		"appName": "missing", "jobDesc": "no app", "cron": "0 0 * * * ?",
+		"routeStrategy": "RANDOM", "executorHandler": "demo",
+	})
+	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("still referenced")) || !bytes.Contains(raw, []byte("referenced app does not exist")) {
+		t.Fatalf("missing app %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/jobs", token, map[string]any{
+		"appName": "billing", "jobDesc": "demo", "cron": "0 0 * * * ?",
+		"routeStrategy": "RANDOM", "executorHandler": "demo",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create job %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodDelete, admin.URL+"/api/apps/billing", token, nil)
+	if status != http.StatusConflict || !bytes.Contains(raw, []byte("still referenced by jobs")) {
+		t.Fatalf("delete in use %d %s", status, raw)
+	}
+
+	leakRepo := mem.New()
+	if err := auth.Bootstrap(context.Background(), leakRepo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leakRepo.CreateCluster(context.Background(), store.Cluster{
+		Name: "dev", KubeconfigPath: "/var/run/roundjob/secret-kubeconfig", NamespaceAllowlist: "jobs",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	leakK8s := cronjob.New(leakRepo, func(store.Cluster) (kubernetes.Interface, error) {
+		return nil, fmt.Errorf("open /var/run/roundjob/secret-kubeconfig: no such file or directory")
+	}, "jobs")
+	leakSrv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: leakRepo, K8s: leakK8s, Metrics: metrics.New(),
+		Auth: auth.New(leakRepo, secret, time.Hour), XXL: &xxl.Handler{},
+	})
+	leakHTTP := httptest.NewServer(leakSrv.Handler())
+	t.Cleanup(leakHTTP.Close)
+	leakToken := login(t, leakHTTP.URL, "admin", "s3cret-pass")
+	status, raw = do(t, http.MethodGet, leakHTTP.URL+"/k8s/cronjobs?cluster=dev&namespace=jobs", leakToken, nil)
+	if status != http.StatusBadGateway || bytes.Contains(raw, []byte("secret-kubeconfig")) || bytes.Contains(raw, []byte("/var/run/roundjob")) {
+		t.Fatalf("k8s error leaked a path %d %s", status, raw)
 	}
 }
 

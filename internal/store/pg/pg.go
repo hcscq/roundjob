@@ -129,10 +129,32 @@ func mapErr(err error) error {
 		case "23505":
 			return store.ErrConflict
 		case "23503":
+			// Inserting a child that points at a missing parent is not "in use".
+			// Deleting a parent that still has children stays ErrInUse.
+			if foreignKeyMissingParent(pgErr) {
+				return store.ErrInvalidReference
+			}
 			return store.ErrInUse
 		}
 	}
 	return err
+}
+
+// foreignKeyMissingParent distinguishes PostgreSQL 23503 on the child side
+// ("insert or update on table … is not present") from the parent side
+// ("update or delete on table … is still referenced").
+func foreignKeyMissingParent(pgErr *pgconn.PgError) bool {
+	if pgErr == nil {
+		return false
+	}
+	detail := strings.ToLower(pgErr.Detail)
+	if strings.Contains(detail, "still referenced") {
+		return false
+	}
+	if strings.Contains(detail, "not present") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(pgErr.Message), "insert or update on table")
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
@@ -497,16 +519,25 @@ func (s *Store) ListClusters(ctx context.Context) ([]store.Cluster, error) {
 	return out, rows.Err()
 }
 
+// UpsertClusterByName inserts the row when name is new.
+// ON CONFLICT DO NOTHING keeps a console edit across restarts. A conflict
+// returns no row from this statement; the following read sees the committed
+// winner. Doing that in a second statement matters under READ COMMITTED: a
+// SELECT in the same snapshot as the insert can miss the other replica's row.
 func (s *Store) UpsertClusterByName(ctx context.Context, c store.Cluster) (store.Cluster, error) {
-	cur, err := s.GetClusterByName(ctx, c.Name)
-	if errors.Is(err, store.ErrNotFound) {
-		return s.CreateCluster(ctx, c)
+	out, err := scanCluster(s.pool.QueryRow(ctx, `INSERT INTO k8s_clusters(name, api_server, kubeconfig_path, in_cluster, namespace_allowlist)
+		VALUES ($1,$2,$3,$4,$5)
+		ON CONFLICT (name) DO NOTHING
+		RETURNING id, name, api_server, kubeconfig_path, in_cluster, namespace_allowlist, created_at, updated_at`,
+		c.Name, c.APIServer, c.KubeconfigPath, c.InCluster, c.NamespaceAllowlist))
+	if err == nil {
+		return out, nil
 	}
-	if err != nil {
-		return store.Cluster{}, err
+	mapped := mapErr(err)
+	if !errors.Is(mapped, store.ErrNotFound) {
+		return store.Cluster{}, mapped
 	}
-	c.ID = cur.ID
-	return s.UpdateCluster(ctx, c)
+	return s.GetClusterByName(ctx, c.Name)
 }
 
 func normPage(page, pageSize int) (int, int) {

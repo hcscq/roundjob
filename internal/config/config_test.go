@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,6 +41,39 @@ func TestDevelopmentAllowsEmptyToken(t *testing.T) {
 		TriggerPath:         "/run",
 		Timezone:            "UTC",
 	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExecutorAndKubeconfigDefaults(t *testing.T) {
+	t.Setenv("ROUNDJOB_ENV", "production")
+	t.Setenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", "")
+	t.Setenv("ROUNDJOB_K8S_KUBECONFIG", "/var/run/roundjob/kubeconfig")
+	t.Setenv("ROUNDJOB_K8S_KUBECONFIG_DIR", "")
+	c := Load()
+	if c.ExecutorAllowLoopback {
+		t.Fatal("production should deny loopback unless the variable is set")
+	}
+	dir, err := c.KubeconfigDirectory()
+	if err != nil || dir != "/var/run/roundjob" {
+		t.Fatalf("dir %q %v", dir, err)
+	}
+	t.Setenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", "true")
+	c = Load()
+	if !c.ExecutorAllowLoopback {
+		t.Fatal("explicit loopback opt-in")
+	}
+	c.DatabaseURL = "postgres://localhost/roundjob"
+	c.RedisAddr = "127.0.0.1:6379"
+	c.AccessToken = "token"
+	c.SessionSecret = "a-real-production-secret"
+	c.Env = "production"
+	c.ExecutorAddressAllowlist = "169.254.169.254/32"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST") {
+		t.Fatalf("metadata CIDR: %v", err)
+	}
+	c.ExecutorAddressAllowlist = "10.0.0.0/8"
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}

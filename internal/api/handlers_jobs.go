@@ -136,6 +136,13 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.allowManualEdit(w, r, nil, a) {
+		return
+	}
 	out, err := s.repo.CreateApp(r.Context(), a)
 	if err != nil {
 		s.mapStore(w, err)
@@ -155,12 +162,50 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cur, err := s.repo.GetApp(r.Context(), a.AppName)
+	if err != nil {
+		s.mapStore(w, err)
+		return
+	}
+	if !s.allowManualEdit(w, r, &cur, a) {
+		return
+	}
 	out, err := s.repo.UpdateApp(r.Context(), a)
 	if err != nil {
 		s.mapStore(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// allowManualEdit requires job:admin (ADMIN's "*") when a request introduces
+// or changes a manual address list. Those addresses receive the cluster access token.
+func (s *Server) allowManualEdit(w http.ResponseWriter, r *http.Request, prev *store.App, next store.App) bool {
+	if next.AddressType != job.AddressManual {
+		return true
+	}
+	if prev != nil && prev.AddressType == job.AddressManual && prev.AddressList == next.AddressList {
+		return true
+	}
+	claims, ok := userFrom(r.Context())
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "login required")
+		return false
+	}
+	allowed, err := s.authn.Allow(r.Context(), claims.Role, "job:admin")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "permission check failed")
+		return false
+	}
+	if !allowed {
+		writeErr(w, http.StatusForbidden, "manual executor addresses require ADMIN")
+		return false
+	}
+	return true
 }
 
 func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {

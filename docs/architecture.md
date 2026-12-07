@@ -50,9 +50,27 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 
 `/k8s/cronjobs` 只做 list、get、suspend、resume、按模板创建 Job，以及修改 schedule、`timeZone`、并发策略和历史限制。不创建、也不删除 CronJob 对象。真正按点创建 Job 仍由 kube-controller-manager 完成。编辑表单通过 `GET /k8s/cron/next` 预览接下来几次触发，用的是同一套校验：5 段或标准宏（含 `@every`），拒绝 schedule 里的 `TZ=` / `CRON_TZ=`，拒绝 timeZone `Local`。timeZone 留空和更新一样会清掉 `spec.timeZone`，预览这时按 RoundJob 进程的本地时区计算。这不是执行器任务的 Quartz 接口 `/api/cron/next`。历史限制从对象读出再提交；JSON 里省略这两个字段则保持原值。控制台用两个顶级菜单把两套运行时分开，不发明统一的调度语义。
 
-集群表只存名称、API Server 地址、kubeconfig **文件路径**、是否 in-cluster、命名空间白名单。Token 和证书如果出现在请求体里会被拒绝。
+集群表只存名称、可选的 API Server 地址、kubeconfig **文件路径**、是否 in-cluster、命名空间白名单。Token 和证书如果出现在请求体里会被拒绝。HTTP 响应不返回路径。加载 kubeconfig 时不会把 `apiServer` 当成 client-go 的 master URL，因此文件里的 token 或证书不会被送到另一台主机。路径必须在 `ROUNDJOB_K8S_KUBECONFIG_DIR` 内。
+
+`ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` 是每条连接的硬上限，和库里的白名单求交。OPERATOR 的 `k8s:write` 只能改 CronJob。改连接要 `k8s:admin`（ADMIN 的 `*`）。in-cluster 只有进程自己打开了 `ROUNDJOB_K8S_IN_CLUSTER` 才接受。
+
+启动时的默认连接是 `INSERT ... ON CONFLICT (name) DO NOTHING`。先启动的副本写下种子行，其他副本读到同一行，谁都不会在重启时覆盖控制台编辑。两个副本同时第一次启动也不会再因为唯一约束冲突退出。
 
 Helm 给 ServiceAccount 绑定 `cronjobs` 的 get/list/update 和 `jobs` 的 create。白名单是具体命名空间时，在那些已经存在的命名空间里建 RoleBinding；包含 `*` 时用 ClusterRoleBinding。空名单不建绑定。验收方式见 [Kubernetes CronJob 验收](k8s-cronjob-it.md)。
+
+## 执行器地址
+
+手动地址和注册地址在带上 `XXL-JOB-ACCESS-TOKEN` 之前都会检查。链路本地地址（含 `169.254.169.254`）、`fd00:ec2::254`、`100.100.100.200`、`metadata.google.internal`、未指定地址和组播一律拒绝，允许名单不能把它们加回去。DNS 结果里只要有一个地址违规，这次调用就不会发出。拨号使用已经检查过的 IP，避免检查和连接之间换解析。
+
+生产环境默认拒绝环回地址，除非 `ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK=true`，或允许名单明确写了环回网段。允许名单为空时，其余公网和内网地址仍然可以调用，避免把已经在用的手动地址全部打断。执行器请求不使用进程的 HTTP 代理。
+
+新建或修改手动地址需要 `job:admin`。OPERATOR 仍可用 `job:write` 管理自动注册的执行器；只改手动执行器的标题、且地址列表不变时也不需要 `job:admin`。
+
+访问令牌仍然是整个集群一份。按执行器分开发令牌不在这次改动里。
+
+调度日志里的触发说明和回调说明最长约 4000 字节，截断落在 UTF-8 字符边界上，避免 PostgreSQL 拒绝非法 UTF-8 后执行器无限重试回调。
+
+创建任务时如果 `appName` 不存在，存储层返回无效引用，API 是 400 `referenced app does not exist`。删除仍被任务引用的执行器仍是 409 `still referenced by jobs`。
 
 ## 指标
 

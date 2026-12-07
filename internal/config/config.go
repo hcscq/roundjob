@@ -4,9 +4,13 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/roundjob/roundjob/internal/job"
+	"github.com/roundjob/roundjob/internal/k8s/cronjob"
 )
 
 const devSessionSecret = "dev-only-session-secret-change-me"
@@ -35,9 +39,16 @@ type Config struct {
 	LogLevel              string
 	K8sEnabled            bool
 	K8sKubeconfig         string
+	K8sKubeconfigDir      string
 	K8sInCluster          bool
 	K8sDefaultCluster     string
 	K8sNamespaceAllowlist string
+	// ExecutorAddressAllowlist restricts where the access token may be sent.
+	// Empty means any host that is not link-local, metadata, unspecified, or multicast.
+	ExecutorAddressAllowlist string
+	// ExecutorAllowLoopback permits 127.0.0.0/8 and ::1 when the allowlist is empty.
+	// Production defaults this to false. An allowlist entry can still name loopback explicitly.
+	ExecutorAllowLoopback bool
 	InstanceID            string
 }
 
@@ -48,35 +59,38 @@ func Load() Config {
 		host = "roundjob"
 	}
 	c := Config{
-		Env:                   getenv("ROUNDJOB_ENV", "development"),
-		HTTPAddr:              getenv("ROUNDJOB_HTTP_ADDR", ":8080"),
-		DatabaseURL:           os.Getenv("ROUNDJOB_DATABASE_URL"),
-		RedisAddr:             os.Getenv("ROUNDJOB_REDIS_ADDR"),
-		RedisPassword:         os.Getenv("ROUNDJOB_REDIS_PASSWORD"),
-		RedisDB:               getenvInt("ROUNDJOB_REDIS_DB", 0),
-		AccessToken:           os.Getenv("ROUNDJOB_ACCESS_TOKEN"),
-		AllowEmptyAccessToken: getenvBool("ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN", false),
-		AdminUser:             getenv("ROUNDJOB_ADMIN_USER", "admin"),
-		AdminPassword:         os.Getenv("ROUNDJOB_ADMIN_PASSWORD"),
-		SessionSecret:         os.Getenv("ROUNDJOB_SESSION_SECRET"),
-		SessionTTL:            getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour),
-		RegistryTTL:           getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second),
-		TriggerLockTTL:        getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second),
-		XXLPrefix:             getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
-		TriggerPath:           getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
-		ExecutorHTTPTimeout:   getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second),
-		Timezone:              getenv("ROUNDJOB_TIMEZONE", "Local"),
-		LogLevel:              getenv("ROUNDJOB_LOG_LEVEL", "info"),
-		K8sEnabled:            getenvBool("ROUNDJOB_K8S_ENABLED", true),
-		K8sKubeconfig:         os.Getenv("ROUNDJOB_K8S_KUBECONFIG"),
-		K8sInCluster:          getenvBool("ROUNDJOB_K8S_IN_CLUSTER", false),
-		K8sDefaultCluster:     getenv("ROUNDJOB_K8S_DEFAULT_CLUSTER", "default"),
-		K8sNamespaceAllowlist: os.Getenv("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST"),
-		InstanceID:            getenv("ROUNDJOB_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
+		Env:                      getenv("ROUNDJOB_ENV", "development"),
+		HTTPAddr:                 getenv("ROUNDJOB_HTTP_ADDR", ":8080"),
+		DatabaseURL:              os.Getenv("ROUNDJOB_DATABASE_URL"),
+		RedisAddr:                os.Getenv("ROUNDJOB_REDIS_ADDR"),
+		RedisPassword:            os.Getenv("ROUNDJOB_REDIS_PASSWORD"),
+		RedisDB:                  getenvInt("ROUNDJOB_REDIS_DB", 0),
+		AccessToken:              os.Getenv("ROUNDJOB_ACCESS_TOKEN"),
+		AllowEmptyAccessToken:    getenvBool("ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN", false),
+		AdminUser:                getenv("ROUNDJOB_ADMIN_USER", "admin"),
+		AdminPassword:            os.Getenv("ROUNDJOB_ADMIN_PASSWORD"),
+		SessionSecret:            os.Getenv("ROUNDJOB_SESSION_SECRET"),
+		SessionTTL:               getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour),
+		RegistryTTL:              getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second),
+		TriggerLockTTL:           getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second),
+		XXLPrefix:                getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
+		TriggerPath:              getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
+		ExecutorHTTPTimeout:      getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second),
+		Timezone:                 getenv("ROUNDJOB_TIMEZONE", "Local"),
+		LogLevel:                 getenv("ROUNDJOB_LOG_LEVEL", "info"),
+		K8sEnabled:               getenvBool("ROUNDJOB_K8S_ENABLED", true),
+		K8sKubeconfig:            os.Getenv("ROUNDJOB_K8S_KUBECONFIG"),
+		K8sKubeconfigDir:         os.Getenv("ROUNDJOB_K8S_KUBECONFIG_DIR"),
+		K8sInCluster:             getenvBool("ROUNDJOB_K8S_IN_CLUSTER", false),
+		K8sDefaultCluster:        getenv("ROUNDJOB_K8S_DEFAULT_CLUSTER", "default"),
+		K8sNamespaceAllowlist:    os.Getenv("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST"),
+		ExecutorAddressAllowlist: os.Getenv("ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST"),
+		InstanceID:               getenv("ROUNDJOB_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
 	}
 	c.XXLPrefix = normalizePrefix(c.XXLPrefix)
 	c.TriggerPath = normalizePath(c.TriggerPath)
 	c.Env = strings.ToLower(strings.TrimSpace(c.Env))
+	c.ExecutorAllowLoopback = c.loadAllowLoopback()
 	return c
 }
 
@@ -117,7 +131,59 @@ func (c Config) Validate() error {
 			return fmt.Errorf("ROUNDJOB_SESSION_SECRET must be at least 16 characters in production")
 		}
 	}
+	if _, err := c.AddressPolicy(); err != nil {
+		return err
+	}
+	if err := cronjob.ValidateNamespaceCap(c.K8sNamespaceAllowlist); err != nil {
+		return fmt.Errorf("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST: %w", err)
+	}
+	dir, err := c.KubeconfigDirectory()
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.K8sKubeconfig) != "" {
+		if err := cronjob.KubeconfigAllowed(dir, c.K8sKubeconfig); err != nil {
+			return fmt.Errorf("ROUNDJOB_K8S_KUBECONFIG: %w", err)
+		}
+	}
 	return nil
+}
+
+// AddressPolicy is the executor dial policy. The allowlist cannot permit
+// link-local or metadata destinations.
+func (c Config) AddressPolicy() (job.AddressPolicy, error) {
+	return job.ParseAddressPolicy(c.ExecutorAddressAllowlist, !c.ExecutorAllowLoopback)
+}
+
+// KubeconfigDirectory is ROUNDJOB_K8S_KUBECONFIG_DIR, or the directory of
+// ROUNDJOB_K8S_KUBECONFIG when the dir is unset. An empty result means file
+// kubeconfigs are refused.
+func (c Config) KubeconfigDirectory() (string, error) {
+	dir := strings.TrimSpace(c.K8sKubeconfigDir)
+	if dir == "" {
+		kubeconfig := strings.TrimSpace(c.K8sKubeconfig)
+		if kubeconfig == "" {
+			return "", nil
+		}
+		cleaned := filepath.Clean(kubeconfig)
+		if !filepath.IsAbs(cleaned) {
+			return "", fmt.Errorf("ROUNDJOB_K8S_KUBECONFIG must be absolute when ROUNDJOB_K8S_KUBECONFIG_DIR is unset")
+		}
+		dir = filepath.Dir(cleaned)
+	}
+	dir = filepath.Clean(dir)
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("ROUNDJOB_K8S_KUBECONFIG_DIR must be an absolute path")
+	}
+	return dir, nil
+}
+
+func (c Config) loadAllowLoopback() bool {
+	v := strings.TrimSpace(os.Getenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK"))
+	if v == "" {
+		return !c.IsProduction()
+	}
+	return getenvBool("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", false)
 }
 
 // EffectiveSessionSecret returns the configured secret, or a logged development

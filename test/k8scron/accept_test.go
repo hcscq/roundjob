@@ -126,6 +126,7 @@ func TestCronJobAcceptance(t *testing.T) {
 		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
 		ExecutorHTTPTimeout: time.Second, Timezone: "UTC",
 		K8sEnabled: true, InstanceID: "k8s-it",
+		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: filepath.Dir(saKube),
 		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "admin",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -142,7 +143,7 @@ func TestCronJobAcceptance(t *testing.T) {
 	secret, _ := cfg.EffectiveSessionSecret()
 	srv := api.New(api.Dependencies{
 		Config: cfg, Logger: logger, Repo: repo,
-		K8s:     cronjob.New(repo, cronjob.RealFactory),
+		K8s:     cronjob.New(repo, cronjob.RealFactory(cronjob.Policy{KubeconfigDir: cfg.K8sKubeconfigDir}), cfg.K8sNamespaceAllowlist),
 		Metrics: metrics.New(),
 		Auth:    auth.New(repo, secret, time.Hour),
 		XXL:     &xxl.Handler{},
