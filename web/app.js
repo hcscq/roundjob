@@ -74,8 +74,9 @@ const I18N = {
     inCluster: "使用 in-cluster 服务账号",
     apiServer: "API Server（可选）",
     schedule: "Schedule（5 段）",
-    scheduleHelp: "Kubernetes cron：分 时 日 月 周，或 @hourly、@every 1h。不要写 Quartz 秒字段，也不要写 TZ=。时区填 timeZone，例如 UTC。",
+    scheduleHelp: "Kubernetes cron：分 时 日 月 周，或 @hourly、@every 1h。不要写 Quartz 秒字段，也不要在 schedule 里写 TZ= / CRON_TZ=。时区填 IANA 名称，例如 Asia/Shanghai；留空会清掉 spec.timeZone，预览按本进程本地时区计算。Local 无效。下面是按正在输入的 schedule 和 timeZone 算出的触发时间。",
     timeZone: "时区",
+    k8sLocalZone: "本进程本地时区",
     suspend: "暂停",
     resume: "恢复",
     concurrency: "并发策略",
@@ -170,8 +171,9 @@ const I18N = {
     inCluster: "Use the in-cluster service account",
     apiServer: "API server (optional)",
     schedule: "Schedule (5 fields)",
-    scheduleHelp: "Kubernetes cron: minute hour day month weekday, or @hourly, @every 1h. Do not use a Quartz seconds field or a TZ= prefix. Set timeZone, for example UTC.",
+    scheduleHelp: "Kubernetes cron: minute hour day month weekday, or @hourly, @every 1h. Do not use a Quartz seconds field or TZ= / CRON_TZ= in the schedule. Time zone is an IANA name such as Asia/Shanghai. Leave it empty to clear spec.timeZone; the preview then uses this process's local zone. Local is rejected. The line below is the next fires for the schedule and time zone being typed.",
     timeZone: "Time zone",
+    k8sLocalZone: "process local zone",
     suspend: "Suspend",
     resume: "Resume",
     concurrency: "Concurrency",
@@ -350,6 +352,7 @@ async function render() {
     state.cache.system = sys;
     const line = document.getElementById("instance-line");
     if (line) line.textContent = sys.instanceId + " · " + sys.version;
+    if (document.getElementById("k8s-cron-next")) refreshK8sPreview();
   } catch (e) {
     app.innerHTML = layout(t("dashboard"), "", `<div class="banner warn">${esc(e.message)}</div>`);
   }
@@ -612,19 +615,31 @@ function clusterForm(c) {
   </form>`;
 }
 
-function cronForm(ns, name, schedule, policy, timeZone) {
+function cronForm(c) {
+  c = c || {};
+  const policy = c.concurrencyPolicy || "Allow";
   const policies = ["Allow", "Forbid", "Replace"].map((p) => `<option ${p === policy ? "selected" : ""}>${p}</option>`).join("");
+  const limit = (v) => (v === undefined || v === null ? "" : String(v));
   return `<form data-form="cronjob" class="grid-form">
-    <input type="hidden" name="namespace" value="${esc(ns)}">
-    <input type="hidden" name="name" value="${esc(name)}">
-    <label class="field span-2">${esc(t("schedule"))}<input name="schedule" required value="${esc(schedule)}"></label>
-    <div class="span-2 help">${esc(t("scheduleHelp"))}</div>
-    <label class="field">${esc(t("timeZone"))}<input name="timeZone" value="${esc(timeZone || "")}" placeholder="UTC"></label>
+    <input type="hidden" name="namespace" value="${esc(c.namespace)}">
+    <input type="hidden" name="name" value="${esc(c.name)}">
+    <label class="field span-2">${esc(t("schedule"))}<input name="schedule" required value="${esc(c.schedule || "")}"></label>
+    <label class="field">${esc(t("timeZone"))}<input name="timeZone" value="${esc(c.timeZone || "")}" placeholder="UTC"></label>
     <label class="field">${esc(t("concurrency"))}<select name="concurrencyPolicy">${policies}</select></label>
-    <label class="field">successfulJobsHistoryLimit<input name="successfulJobsHistoryLimit" type="number" min="0" max="100" value="3"></label>
-    <label class="field">failedJobsHistoryLimit<input name="failedJobsHistoryLimit" type="number" min="0" max="100" value="1"></label>
+    <div class="span-2 help">${esc(t("scheduleHelp"))}</div>
+    <div class="span-2 help" id="k8s-cron-next"></div>
+    <label class="field">successfulJobsHistoryLimit<input name="successfulJobsHistoryLimit" type="number" min="0" max="100" step="1" value="${esc(limit(c.successfulJobsHistoryLimit))}"></label>
+    <label class="field">failedJobsHistoryLimit<input name="failedJobsHistoryLimit" type="number" min="0" max="100" step="1" value="${esc(limit(c.failedJobsHistoryLimit))}"></label>
     <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
   </form>`;
+}
+
+function optionalLimit(fd, name) {
+  const raw = fd.get(name);
+  if (raw == null || String(raw).trim() === "") return undefined;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return undefined;
+  return n;
 }
 
 document.getElementById("app").addEventListener("click", async (ev) => {
@@ -744,7 +759,8 @@ document.getElementById("app").addEventListener("click", async (ev) => {
       return render();
     }
     if (action === "edit-cj") {
-      state.modal = { title: t("edit"), body: cronForm(btn.dataset.ns, btn.dataset.name, btn.dataset.schedule, btn.dataset.policy, btn.dataset.tz) };
+      const cj = await api(`/k8s/cronjobs/${encodeURIComponent(state.cronCluster)}/${encodeURIComponent(btn.dataset.ns)}/${encodeURIComponent(btn.dataset.name)}`);
+      state.modal = { title: t("edit"), body: cronForm(cj) };
       return render();
     }
   } catch (e) {
@@ -780,6 +796,38 @@ document.getElementById("app").addEventListener("input", (ev) => {
   }, 250);
 });
 function inputPreview() {}
+
+let k8sPreviewSeq = 0;
+let k8sPreviewTimer = 0;
+function scheduleK8sPreview() {
+  clearTimeout(k8sPreviewTimer);
+  k8sPreviewTimer = setTimeout(refreshK8sPreview, 250);
+}
+async function refreshK8sPreview() {
+  const seq = ++k8sPreviewSeq;
+  const form = document.querySelector('form[data-form="cronjob"]');
+  const box = document.getElementById("k8s-cron-next");
+  if (!form || !box) return;
+  const schedule = (form.querySelector('input[name="schedule"]') || {}).value || "";
+  const timeZone = ((form.querySelector('input[name="timeZone"]') || {}).value || "").trim();
+  const q = new URLSearchParams({ n: "5", schedule });
+  if (timeZone) q.set("timeZone", timeZone);
+  try {
+    const data = await api("/k8s/cron/next?" + q.toString());
+    if (seq !== k8sPreviewSeq) return;
+    const zone = data.timeZone ? data.timeZone : t("k8sLocalZone");
+    box.textContent = t("nextFire") + " (" + zone + "): " + (data.next || []).join("  ");
+  } catch (e) {
+    if (seq !== k8sPreviewSeq) return;
+    box.textContent = e.message;
+  }
+}
+
+document.getElementById("app").addEventListener("input", (ev) => {
+  if (!ev.target.closest('form[data-form="cronjob"]')) return;
+  if (!ev.target.matches('input[name="schedule"], input[name="timeZone"]')) return;
+  scheduleK8sPreview();
+});
 
 document.getElementById("app").addEventListener("submit", async (ev) => {
   const form = ev.target.closest("form");
@@ -854,9 +902,11 @@ document.getElementById("app").addEventListener("submit", async (ev) => {
         schedule: fd.get("schedule"),
         timeZone: String(fd.get("timeZone") || "").trim(),
         concurrencyPolicy: fd.get("concurrencyPolicy"),
-        successfulJobsHistoryLimit: Number(fd.get("successfulJobsHistoryLimit")),
-        failedJobsHistoryLimit: Number(fd.get("failedJobsHistoryLimit")),
       };
+      const successLimit = optionalLimit(fd, "successfulJobsHistoryLimit");
+      const failedLimit = optionalLimit(fd, "failedJobsHistoryLimit");
+      if (successLimit !== undefined) body.successfulJobsHistoryLimit = successLimit;
+      if (failedLimit !== undefined) body.failedJobsHistoryLimit = failedLimit;
       await api(`/k8s/cronjobs/${encodeURIComponent(state.cronCluster)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`, {
         method: "PUT", body: JSON.stringify(body),
       });

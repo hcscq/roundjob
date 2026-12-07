@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -236,9 +237,17 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	secret, _ := cfg.EffectiveSessionSecret()
+	successLimit := int32(8)
+	failedLimit := int32(4)
+	tz := "Asia/Shanghai"
 	cs := fake.NewSimpleClientset(&batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "jobs"},
-		Spec:       batchv1.CronJobSpec{Schedule: "0 2 * * *"},
+		Spec: batchv1.CronJobSpec{
+			Schedule:                   "0 2 * * *",
+			TimeZone:                   &tz,
+			SuccessfulJobsHistoryLimit: &successLimit,
+			FailedJobsHistoryLimit:     &failedLimit,
+		},
 	})
 	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil })
 	if _, err := repo.CreateCluster(context.Background(), store.Cluster{
@@ -253,6 +262,20 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 	admin := httptest.NewServer(srv.Handler())
 	t.Cleanup(admin.Close)
 	token := login(t, admin.URL, "admin", "s3cret-pass")
+
+	var listed struct {
+		Items []cronjob.View `json:"items"`
+	}
+	getJSON(t, admin.URL+"/k8s/cronjobs?cluster=dev&namespace=jobs", token, &listed)
+	if len(listed.Items) != 1 || listed.Items[0].SuccessfulJobsHistoryLimit == nil || *listed.Items[0].SuccessfulJobsHistoryLimit != 8 ||
+		listed.Items[0].FailedJobsHistoryLimit == nil || *listed.Items[0].FailedJobsHistoryLimit != 4 || listed.Items[0].TimeZone != "Asia/Shanghai" {
+		t.Fatalf("list/get view omitted live limits: %+v", listed.Items)
+	}
+	var one cronjob.View
+	getJSON(t, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, &one)
+	if one.SuccessfulJobsHistoryLimit == nil || *one.SuccessfulJobsHistoryLimit != 8 || one.FailedJobsHistoryLimit == nil || *one.FailedJobsHistoryLimit != 4 {
+		t.Fatalf("get omitted live limits: %+v", one)
+	}
 
 	policy := "Sometimes"
 	status, raw := do(t, http.MethodPut, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, map[string]any{
@@ -278,8 +301,103 @@ func TestCronJobValidationIsBadRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cj.Spec.Schedule != "0 2 * * *" {
-		t.Fatalf("rejected edits changed schedule to %s", cj.Spec.Schedule)
+	if cj.Spec.Schedule != "0 2 * * *" || cj.Spec.TimeZone == nil || *cj.Spec.TimeZone != "Asia/Shanghai" ||
+		cj.Spec.SuccessfulJobsHistoryLimit == nil || *cj.Spec.SuccessfulJobsHistoryLimit != 8 ||
+		cj.Spec.FailedJobsHistoryLimit == nil || *cj.Spec.FailedJobsHistoryLimit != 4 {
+		t.Fatalf("rejected edits changed the object: schedule=%s tz=%v success=%v failed=%v",
+			cj.Spec.Schedule, cj.Spec.TimeZone, cj.Spec.SuccessfulJobsHistoryLimit, cj.Spec.FailedJobsHistoryLimit)
+	}
+
+	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, map[string]any{
+		"schedule": "15 4 * * 1", "concurrencyPolicy": "Forbid",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("schedule-only update %d %s", status, raw)
+	}
+	getJSON(t, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, &one)
+	if one.Schedule != "15 4 * * 1" || one.TimeZone != "Asia/Shanghai" ||
+		one.SuccessfulJobsHistoryLimit == nil || *one.SuccessfulJobsHistoryLimit != 8 ||
+		one.FailedJobsHistoryLimit == nil || *one.FailedJobsHistoryLimit != 4 || one.ConcurrencyPolicy != "Forbid" {
+		t.Fatalf("saving other fields reset history limits: %+v", one)
+	}
+
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var preview struct {
+		Next     []string `json:"next"`
+		TimeZone string   `json:"timeZone"`
+	}
+	getJSON(t, admin.URL+"/k8s/cron/next?n=2&schedule="+url.QueryEscape("30 4 * * *")+"&timeZone="+url.QueryEscape("America/New_York"), token, &preview)
+	if preview.TimeZone != "America/New_York" || len(preview.Next) != 2 {
+		t.Fatalf("preview %+v", preview)
+	}
+	first, err := time.Parse(time.RFC3339, preview.Next[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.In(ny).Hour() != 4 || first.In(ny).Minute() != 30 {
+		t.Fatalf("timeZone not applied to preview: %s", preview.Next[0])
+	}
+	var utcPreview struct {
+		Next     []string `json:"next"`
+		TimeZone string   `json:"timeZone"`
+	}
+	getJSON(t, admin.URL+"/k8s/cron/next?n=1&schedule="+url.QueryEscape("30 4 * * *")+"&timeZone=UTC", token, &utcPreview)
+	utcFirst, err := time.Parse(time.RFC3339, utcPreview.Next[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if utcFirst.In(time.UTC).Hour() != 4 || utcFirst.In(time.UTC).Minute() != 30 || utcFirst.Equal(first) {
+		t.Fatalf("UTC preview %s vs %s", utcPreview.Next[0], preview.Next[0])
+	}
+	var emptyZone struct {
+		Next     []string `json:"next"`
+		TimeZone string   `json:"timeZone"`
+	}
+	getJSON(t, admin.URL+"/k8s/cron/next?n=1&schedule="+url.QueryEscape("@hourly"), token, &emptyZone)
+	if emptyZone.TimeZone != "" || len(emptyZone.Next) != 1 {
+		t.Fatalf("empty timeZone preview %+v", emptyZone)
+	}
+	hourlyAt, err := time.Parse(time.RFC3339, emptyZone.Next[0])
+	if err != nil || hourlyAt.Minute() != 0 || hourlyAt.Second() != 0 {
+		t.Fatalf("@hourly preview %v %v", emptyZone.Next, err)
+	}
+	var every struct {
+		Next []string `json:"next"`
+	}
+	getJSON(t, admin.URL+"/k8s/cron/next?n=1&schedule="+url.QueryEscape("@every 1h")+"&timeZone=UTC", token, &every)
+	if len(every.Next) != 1 {
+		t.Fatalf("@every preview %+v", every)
+	}
+
+	for _, q := range []string{
+		"schedule=" + url.QueryEscape("0 0/1 * * * ?"),
+		"schedule=" + url.QueryEscape("TZ=UTC 0 2 * * *"),
+		"schedule=" + url.QueryEscape("CRON_TZ=UTC 0 2 * * *"),
+		"schedule=" + url.QueryEscape("0 9 * * *") + "&timeZone=Local",
+	} {
+		status, raw = do(t, http.MethodGet, admin.URL+"/k8s/cron/next?"+q, token, nil)
+		if status != http.StatusBadRequest {
+			t.Fatalf("preview %s status %d %s", q, status, raw)
+		}
+		if bytes.Contains(raw, []byte("quartz cron must have")) {
+			t.Fatalf("quartz parser leaked: %s", raw)
+		}
+	}
+
+	js, err := web.FS.ReadFile("app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(js)
+	if !strings.Contains(text, "/k8s/cron/next") || !strings.Contains(text, "/api/cron/next") {
+		t.Fatal("the two cron preview endpoints must stay separate")
+	}
+	if strings.Contains(text, `successfulJobsHistoryLimit" type="number" min="0" max="100" value="3"`) ||
+		strings.Contains(text, `failedJobsHistoryLimit" type="number" min="0" max="100" value="1"`) {
+		t.Fatal("cronjob form still hardcodes history limits")
 	}
 }
 
