@@ -135,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 		r.With(s.require("k8s:write")).Put("/clusters/{name}", s.updateCluster)
 		r.With(s.require("k8s:write")).Delete("/clusters/{name}", s.deleteCluster)
 
+		r.With(s.require("k8s:read")).Get("/cron/next", s.cronJobNext)
 		r.With(s.require("k8s:read")).Get("/cronjobs", s.listCronJobs)
 		r.With(s.require("k8s:read")).Get("/cronjobs/{cluster}/{namespace}/{name}", s.getCronJob)
 		r.With(s.require("k8s:write")).Put("/cronjobs/{cluster}/{namespace}/{name}", s.updateCronJob)

@@ -1,6 +1,7 @@
 // Package cronjob is a Kubernetes CronJob control plane.
 // It lists, suspends, resumes, edits, and triggers CronJobs. Triggering creates
-// a Job from the CronJob template. Schedule calculation stays with kube-controller-manager.
+// a Job from the CronJob template. kube-controller-manager still creates Jobs
+// on the schedule. NextTimes only previews fire times for the console.
 package cronjob
 
 import (
@@ -407,14 +408,18 @@ func ValidateSchedule(schedule string) error {
 	return nil
 }
 
-func parseStandard(schedule string) (err error) {
+func parseStandard(schedule string) error {
+	_, err := standardSchedule(schedule)
+	return err
+}
+
+func standardSchedule(schedule string) (sched cron.Schedule, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("invalid schedule format: %v", r)
 		}
 	}()
-	_, err = cron.ParseStandard(schedule)
-	return err
+	return cron.ParseStandard(schedule)
 }
 
 func validateTimeZone(tz string) error {

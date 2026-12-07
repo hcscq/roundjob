@@ -68,7 +68,7 @@ Redis 键：
 - `lock:trigger:{jobId}:{fireTimeMs}`
 - `route:app:{appName}:rr`、`route:job:{jobId}:rr`
 
-Cron 是带秒的 Quartz 表达式，星期 `1=周日`。限制星期时日字段写 `?`。Kubernetes CronJob 的 schedule 是 5 段，两边的解析器不共用。
+Cron 是带秒的 Quartz 表达式，星期 `1=周日`。限制星期时日字段写 `?`。Kubernetes CronJob 的 schedule 是 5 段或标准宏，时区在 `spec.timeZone`。执行器任务的下次触发预览是 `/api/cron/next`，CronJob 编辑预览是 `/k8s/cron/next`，两边的解析器不共用。
 
 `FAILOVER` 按地址排序做 `/beat`。`BUSYOVER` 按同一顺序对当前任务做 `/idleBeat`，选第一台返回成功的空闲实例；全部忙或探测失败则这次触发失败，不会退回一台正忙的机器。`idleBeat` 只针对单个 jobId，不要把它理解成跨任务负载均衡。控制台路由下拉或 `"routeStrategy": "BUSYOVER"` 都可以选。行为、失败时的指标和还没覆盖的空隙见 [架构](docs/architecture.md)。
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -183,6 +184,25 @@ func (s *Server) suspendCronJob(suspend bool) http.HandlerFunc {
 		}
 		writeJSON(w, http.StatusOK, view)
 	}
+}
+
+func (s *Server) cronJobNext(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
+	n := queryInt(r, "n", 5)
+	schedule := r.URL.Query().Get("schedule")
+	tz := strings.TrimSpace(r.URL.Query().Get("timeZone"))
+	times, err := cronjob.NextTimes(schedule, tz, time.Now(), n)
+	if err != nil {
+		s.mapK8s(w, err)
+		return
+	}
+	out := make([]string, len(times))
+	for i, ts := range times {
+		out[i] = ts.Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"next": out, "timeZone": tz})
 }
 
 func (s *Server) triggerCronJob(w http.ResponseWriter, r *http.Request) {

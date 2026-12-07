@@ -48,7 +48,7 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 
 ## Kubernetes
 
-`/k8s/cronjobs` 只做 list、get、suspend、resume、按模板创建 Job，以及修改 schedule、`timeZone`、并发策略和历史限制。不创建、也不删除 CronJob 对象。Cron 的计算留在 kube-controller-manager。schedule 是 Kubernetes 的 5 段表达式或标准宏（含 `@every`），不是 Quartz，也不能写 `TZ=` / `CRON_TZ=`；时区放在 `spec.timeZone`。控制台用两个顶级菜单把两套运行时分开，不发明统一的调度语义。
+`/k8s/cronjobs` 只做 list、get、suspend、resume、按模板创建 Job，以及修改 schedule、`timeZone`、并发策略和历史限制。不创建、也不删除 CronJob 对象。真正按点创建 Job 仍由 kube-controller-manager 完成。编辑表单通过 `GET /k8s/cron/next` 预览接下来几次触发，用的是同一套校验：5 段或标准宏（含 `@every`），拒绝 schedule 里的 `TZ=` / `CRON_TZ=`，拒绝 timeZone `Local`。timeZone 留空和更新一样会清掉 `spec.timeZone`，预览这时按 RoundJob 进程的本地时区计算。这不是执行器任务的 Quartz 接口 `/api/cron/next`。历史限制从对象读出再提交；JSON 里省略这两个字段则保持原值。控制台用两个顶级菜单把两套运行时分开，不发明统一的调度语义。
 
 集群表只存名称、API Server 地址、kubeconfig **文件路径**、是否 in-cluster、命名空间白名单。Token 和证书如果出现在请求体里会被拒绝。
 

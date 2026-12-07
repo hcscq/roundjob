@@ -112,6 +112,141 @@ func TestListSuspendTriggerEdit(t *testing.T) {
 	}
 }
 
+func TestHistoryLimitsSurviveOtherEdits(t *testing.T) {
+	cj := sampleCron("jobs", "nightly", "0 2 * * *")
+	success, failed := int32(8), int32(4)
+	tz := "Asia/Shanghai"
+	cj.Spec.SuccessfulJobsHistoryLimit = &success
+	cj.Spec.FailedJobsHistoryLimit = &failed
+	cj.Spec.TimeZone = &tz
+	cs := fake.NewSimpleClientset(cj)
+	svc := testService(t, cs, "jobs")
+	ctx := context.Background()
+
+	items, err := svc.List(ctx, "dev", "jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].SuccessfulJobsHistoryLimit == nil || *items[0].SuccessfulJobsHistoryLimit != 8 ||
+		items[0].FailedJobsHistoryLimit == nil || *items[0].FailedJobsHistoryLimit != 4 || items[0].TimeZone != tz {
+		t.Fatalf("list dropped limits or time zone: %+v", items)
+	}
+	got, err := svc.Get(ctx, "dev", "jobs", "nightly")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SuccessfulJobsHistoryLimit == nil || *got.SuccessfulJobsHistoryLimit != 8 ||
+		got.FailedJobsHistoryLimit == nil || *got.FailedJobsHistoryLimit != 4 {
+		t.Fatalf("get dropped limits: %+v", got)
+	}
+
+	sched := "15 4 * * 1"
+	view, err := svc.Update(ctx, "dev", "jobs", "nightly", Update{Schedule: &sched})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Schedule != sched || view.TimeZone != tz ||
+		view.SuccessfulJobsHistoryLimit == nil || *view.SuccessfulJobsHistoryLimit != 8 ||
+		view.FailedJobsHistoryLimit == nil || *view.FailedJobsHistoryLimit != 4 {
+		t.Fatalf("schedule edit reset other fields: %+v", view)
+	}
+
+	zero := int32(0)
+	bare := sampleCron("jobs", "bare", "@hourly")
+	bare.Spec.SuccessfulJobsHistoryLimit = &zero
+	if _, err := cs.BatchV1().CronJobs("jobs").Create(ctx, bare, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = svc.Update(ctx, "dev", "jobs", "bare", Update{Schedule: &sched})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.SuccessfulJobsHistoryLimit == nil || *view.SuccessfulJobsHistoryLimit != 0 || view.FailedJobsHistoryLimit != nil {
+		t.Fatalf("zero limit was not preserved and nil limit was filled in: %+v", view)
+	}
+}
+
+func TestNextTimes(t *testing.T) {
+	from := time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	five, err := NextTimes("30 4 * * *", "", from, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(five) != 3 || !five[0].Equal(time.Date(2026, 1, 15, 4, 30, 0, 0, time.UTC)) ||
+		!five[1].Equal(time.Date(2026, 1, 16, 4, 30, 0, 0, time.UTC)) || five[0].Location().String() != "UTC" {
+		t.Fatalf("empty timeZone: %+v", five)
+	}
+
+	zoned, err := NextTimes("30 4 * * *", "America/New_York", from, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNY := time.Date(2026, 1, 15, 4, 30, 0, 0, ny)
+	if len(zoned) != 1 || !zoned[0].Equal(wantNY) || zoned[0].Equal(five[0]) {
+		t.Fatalf("timeZone not applied: got %s want %s utc %s", zoned[0], wantNY, five[0])
+	}
+
+	fromNY := time.Date(2026, 1, 15, 0, 0, 0, 0, ny)
+	local, err := NextTimes("0 9 * * *", "  ", fromNY, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !local[0].Equal(time.Date(2026, 1, 15, 9, 0, 0, 0, ny)) {
+		t.Fatalf("blank timeZone should use from's location, got %s", local[0])
+	}
+
+	hourlyFrom := time.Date(2026, 1, 15, 10, 17, 0, 0, time.UTC)
+	hourly, err := NextTimes("@hourly", "UTC", hourlyFrom, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hourly[0].Equal(time.Date(2026, 1, 15, 11, 0, 0, 0, time.UTC)) ||
+		!hourly[1].Equal(time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("@hourly: %+v", hourly)
+	}
+	// robfig v3.0.1 @every is a fixed delay from the reference instant, not an
+	// aligned wall-clock boundary. Kubernetes uses that same parser.
+	every, err := NextTimes("@every 1h", "UTC", hourlyFrom, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !every[0].Equal(time.Date(2026, 1, 15, 11, 17, 0, 0, time.UTC)) ||
+		!every[1].Equal(time.Date(2026, 1, 15, 12, 17, 0, 0, time.UTC)) {
+		t.Fatalf("@every 1h: %+v", every)
+	}
+
+	cases := []struct{ schedule, tz, needle string }{
+		{"0 0/1 * * * ?", "", "Quartz"},
+		{"0 0 12 * * *", "", "5 fields"},
+		{"TZ=UTC 0 2 * * *", "", "TZ"},
+		{"CRON_TZ=Europe/Paris 0 2 * * *", "", "CRON_TZ"},
+		{"0 9 * * *", "Local", "Local"},
+		{"0 9 * * *", "local", "Local"},
+		{"0 9 * * *", "Not/AZone", "timeZone"},
+	}
+	for _, tc := range cases {
+		_, err := NextTimes(tc.schedule, tc.tz, from, 2)
+		if err == nil {
+			t.Fatalf("accepted schedule %q timeZone %q", tc.schedule, tc.tz)
+		}
+		if strings.Contains(err.Error(), "quartz cron must have") {
+			t.Fatalf("quartz parser leaked for %q: %v", tc.schedule, err)
+		}
+		if !strings.Contains(err.Error(), tc.needle) {
+			t.Fatalf("schedule %q timeZone %q: %v", tc.schedule, tc.tz, err)
+		}
+		var input *InputError
+		if !errors.As(err, &input) {
+			t.Fatalf("schedule %q: want InputError, got %v", tc.schedule, err)
+		}
+	}
+}
+
 func TestValidateSchedule(t *testing.T) {
 	for _, ok := range []string{"0 2 * * *", "@daily", "@hourly", "@every 1h", "*/5 * * * *"} {
 		if err := ValidateSchedule(ok); err != nil {

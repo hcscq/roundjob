@@ -199,6 +199,33 @@ paths:
           description: created
         "400":
           description: secret material or invalid name
+  /k8s/cron/next:
+    get:
+      tags: [k8s]
+      summary: Preview the next fire times of a Kubernetes CronJob schedule
+      description: |
+        Same rules as a CronJob update. Five fields or a standard macro
+        (@hourly, @every 1h). Quartz seconds and TZ= / CRON_TZ= in the schedule
+        are rejected. timeZone is an IANA name; Local is rejected. An empty
+        timeZone matches an update that clears spec.timeZone, so the preview
+        uses the RoundJob process local zone. This is not /api/cron/next.
+      security: [{bearer: []}]
+      parameters:
+        - in: query
+          name: schedule
+          required: true
+          schema: {type: string}
+        - in: query
+          name: timeZone
+          schema: {type: string}
+        - in: query
+          name: n
+          schema: {type: integer, minimum: 1, maximum: 8, default: 5}
+      responses:
+        "200":
+          description: Upcoming fire times in RFC3339
+        "400":
+          description: Invalid schedule or time zone
   /k8s/cronjobs:
     get:
       tags: [k8s]
@@ -231,7 +258,7 @@ paths:
     put:
       tags: [k8s]
       summary: Edit schedule, timeZone, suspend, concurrency, or history limits
-      description: Schedule is Kubernetes 5-field cron or a standard macro, not Quartz. TZ= and CRON_TZ= are rejected; set timeZone instead.
+      description: Schedule is Kubernetes 5-field cron or a standard macro, not Quartz. TZ= and CRON_TZ= are rejected; set timeZone instead. Omitted history limits are left unchanged. An empty timeZone clears spec.timeZone.
       security: [{bearer: []}]
       parameters:
         - $ref: "#/components/parameters/cluster"
