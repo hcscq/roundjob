@@ -203,6 +203,7 @@ paths:
     get:
       tags: [k8s]
       summary: List CronJobs in the namespace allow-list
+      description: Does not create CronJob objects. Create them in the cluster, then manage them here.
       security: [{bearer: []}]
       parameters:
         - in: query
@@ -229,8 +230,8 @@ paths:
           description: CronJob
     put:
       tags: [k8s]
-      summary: Edit schedule, suspend, concurrency, or history limits
-      description: Schedule is Kubernetes 5-field cron, not Quartz.
+      summary: Edit schedule, timeZone, suspend, concurrency, or history limits
+      description: Schedule is Kubernetes 5-field cron or a standard macro, not Quartz. TZ= and CRON_TZ= are rejected; set timeZone instead.
       security: [{bearer: []}]
       parameters:
         - $ref: "#/components/parameters/cluster"

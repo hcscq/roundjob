@@ -17,3 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/xxl-core-it.sh
+  k8s-cronjob:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - run: bash scripts/k8s-cronjob-it.sh

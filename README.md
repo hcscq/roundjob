@@ -91,6 +91,14 @@ go test ./...
 
 PostgreSQL 仓库测试在设置 `ROUNDJOB_TEST_DATABASE_URL` 后运行，默认 `go test ./...` 会跳过它。
 
+Kubernetes CronJob 验收不在 `go test ./...` 里。它会起一个本机 kind 集群，用 chart 同一组 RBAC，通过 HTTP 做 list、get、修改、暂停、恢复和按模板触发，并核对 API server 上的对象。不创建、不删除 CronJob 对象。
+
+```bash
+bash scripts/k8s-cronjob-it.sh
+```
+
+说明见 [docs/k8s-cronjob-it.md](docs/k8s-cronjob-it.md)。
+
 官方 xxl-job-core 3.5.0 联测不在 `go test ./...` 里，需要 Docker。它会拉起 dev compose、一个只依赖 `xxl-job-core` 的执行器，然后跑注册、触发、回调、`idleBeat`、终止、拉日志和 `registryRemove`。stub 的 `--profile demo` 不受影响。
 
 ```bash
@@ -110,7 +118,7 @@ helm template roundjob deploy/helm/roundjob \
   --set config.redisAddr=redis:6379
 ```
 
-`replicaCount` 默认 2。生产环境若 access token 为空且没有显式打开 `allowEmptyAccessToken`，进程会拒绝启动。Kubeconfig 通过文件或集群内 ServiceAccount 提供，不进数据库。
+`replicaCount` 默认 2。生产环境若 access token 为空且没有显式打开 `allowEmptyAccessToken`，进程会拒绝启动。Kubeconfig 通过文件或集群内 ServiceAccount 提供，不进数据库。Chart 会按命名空间白名单授予 CronJob 的 get/list/update 和 Job 的 create；白名单里的命名空间必须已经存在。
 
 ## 本地开发
 
@@ -134,6 +142,8 @@ RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP co
 `APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` is not implemented. Expired registry keys are not routed to.
 
 The default executor trigger path is `/run` (xxl-job-core 2.x). xxl-job-core 3.5.0 uses `/trigger`, wraps callbacks as `{"callbackList":[...]}` with `logDateTime`, returns log payloads in `data`, and requires the `XXL-JOB-APPNAME` header on executor calls. RoundJob accepts both callback shapes and sends both log date spellings. Set `ROUNDJOB_EXECUTOR_TRIGGER_PATH=/trigger` for 3.5.0. `bash scripts/xxl-core-it.sh` runs that stack.
+
+`bash scripts/k8s-cronjob-it.sh` accepts CronJob list, get, update, suspend, resume, and trigger against a local kind cluster. RoundJob does not create or delete CronJob objects. See [docs/k8s-cronjob-it.md](docs/k8s-cronjob-it.md).
 
 Production refuses to start with an empty access token unless `ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true`. Secrets never go into Postgres: kubeconfig is a file path or the in-cluster service account.
 

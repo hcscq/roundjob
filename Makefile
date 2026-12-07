@@ -1,4 +1,4 @@
-.PHONY: test fmt up demo xxl-core-it
+.PHONY: test fmt up demo xxl-core-it k8s-cronjob-it
 
 test:
 	go test ./...
@@ -14,3 +14,6 @@ demo:
 
 xxl-core-it:
 	bash scripts/xxl-core-it.sh
+
+k8s-cronjob-it:
+	bash scripts/k8s-cronjob-it.sh

@@ -27,7 +27,7 @@
 | `ROUNDJOB_K8S_KUBECONFIG` | 空 | 文件路径。设置后启动时写入名为 `ROUNDJOB_K8S_DEFAULT_CLUSTER` 的连接引用 |
 | `ROUNDJOB_K8S_IN_CLUSTER` | `false` | 使用 Pod 的 ServiceAccount |
 | `ROUNDJOB_K8S_DEFAULT_CLUSTER` | `default` | |
-| `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` | 空 | 逗号分隔，`*` 表示不限制。空名单会拒绝 CronJob 操作 |
+| `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` | 空 | 逗号分隔，`*` 表示不限制。空名单会拒绝 CronJob 操作。in-cluster 时 Helm 只在这些命名空间（或 `*` 的全集群）授予 batch 权限，命名空间必须已经存在 |
 | `ROUNDJOB_INSTANCE_ID` | 主机名-pid | 日志与响应头 `X-Roundjob-Instance` |
 
 Compose 示例把访问令牌设成 `roundjob-dev-token`，这是显式配置，不是程序里写死的生产默认值。

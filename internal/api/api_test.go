@@ -221,6 +221,68 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 	ready.Body.Close()
 }
 
+func TestCronJobValidationIsBadRequest(t *testing.T) {
+	repo := mem.New()
+	cfg := config.Config{
+		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
+		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
+		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
+		ExecutorHTTPTimeout: time.Second, Timezone: "UTC",
+		K8sEnabled: true, InstanceID: "api-test",
+		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	cs := fake.NewSimpleClientset(&batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "jobs"},
+		Spec:       batchv1.CronJobSpec{Schedule: "0 2 * * *"},
+	})
+	k8s := cronjob.New(repo, func(store.Cluster) (kubernetes.Interface, error) { return cs, nil })
+	if _, err := repo.CreateCluster(context.Background(), store.Cluster{
+		Name: "dev", KubeconfigPath: "/var/run/roundjob/kubeconfig", NamespaceAllowlist: "jobs",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: repo, K8s: k8s, Metrics: metrics.New(),
+		Auth: auth.New(repo, secret, time.Hour), XXL: &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+
+	policy := "Sometimes"
+	status, raw := do(t, http.MethodPut, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, map[string]any{
+		"concurrencyPolicy": policy,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("concurrency %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, map[string]any{
+		"schedule": "TZ=UTC 0 3 * * *",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("tz prefix %d %s", status, raw)
+	}
+	limit := 101
+	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/cronjobs/dev/jobs/nightly", token, map[string]any{
+		"successfulJobsHistoryLimit": limit,
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("history %d %s", status, raw)
+	}
+	cj, err := cs.BatchV1().CronJobs("jobs").Get(context.Background(), "nightly", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cj.Spec.Schedule != "0 2 * * *" {
+		t.Fatalf("rejected edits changed schedule to %s", cj.Spec.Schedule)
+	}
+}
+
 func login(t *testing.T, base, user, pass string) string {
 	t.Helper()
 	status, raw := do(t, http.MethodPost, base+"/api/login", "", map[string]any{"username": user, "password": pass})

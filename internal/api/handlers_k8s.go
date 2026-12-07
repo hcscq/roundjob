@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -197,19 +198,21 @@ func (s *Server) triggerCronJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mapK8s(w http.ResponseWriter, err error) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return
-	case apierrors.IsNotFound(err):
+	}
+	var input *cronjob.InputError
+	switch {
+	case errors.As(err, &input):
+		writeErr(w, http.StatusBadRequest, input.Error())
+	case errors.Is(err, store.ErrNotFound) || apierrors.IsNotFound(err):
 		writeErr(w, http.StatusNotFound, "not found")
+	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
+		writeErr(w, http.StatusBadRequest, err.Error())
 	case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):
 		writeErr(w, http.StatusBadGateway, err.Error())
 	default:
 		msg := err.Error()
-		if strings.Contains(msg, "allow-list") || strings.Contains(msg, "outside the allow-list") || strings.Contains(msg, "schedule") || strings.Contains(msg, "invalid namespace") {
-			writeErr(w, http.StatusBadRequest, msg)
-			return
-		}
 		if strings.Contains(msg, "not found") {
 			writeErr(w, http.StatusNotFound, "not found")
 			return

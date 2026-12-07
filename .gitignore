@@ -11,3 +11,4 @@
 coverage.txt
 vendor/
 test/xxl-core/target/
+.cache/

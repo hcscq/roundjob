@@ -74,10 +74,12 @@ const I18N = {
     inCluster: "使用 in-cluster 服务账号",
     apiServer: "API Server（可选）",
     schedule: "Schedule（5 段）",
+    scheduleHelp: "Kubernetes cron：分 时 日 月 周，或 @hourly、@every 1h。不要写 Quartz 秒字段，也不要写 TZ=。时区填 timeZone，例如 UTC。",
+    timeZone: "时区",
     suspend: "暂停",
     resume: "恢复",
     concurrency: "并发策略",
-    k8sNote: "这里只管理 Kubernetes CronJob。触发会按模板创建一个 Job。真正的 cron 计算仍由 kube-controller 完成，不会并入执行器任务。",
+    k8sNote: "这里只管理已经存在的 Kubernetes CronJob，不创建也不删除 CronJob 对象。触发会按模板创建一个 Job。真正的 cron 计算仍由 kube-controller 完成，不会并入执行器任务。",
     emptyCron: "选择集群后加载 CronJob。若列表为空，确认白名单和 kubeconfig 路径。",
     load: "加载",
     namespace: "命名空间",
@@ -168,10 +170,12 @@ const I18N = {
     inCluster: "Use the in-cluster service account",
     apiServer: "API server (optional)",
     schedule: "Schedule (5 fields)",
+    scheduleHelp: "Kubernetes cron: minute hour day month weekday, or @hourly, @every 1h. Do not use a Quartz seconds field or a TZ= prefix. Set timeZone, for example UTC.",
+    timeZone: "Time zone",
     suspend: "Suspend",
     resume: "Resume",
     concurrency: "Concurrency",
-    k8sNote: "This page only manages Kubernetes CronJobs. Trigger creates a Job from the template. kube-controller still owns the cron math. It is not merged with executor jobs.",
+    k8sNote: "This page manages Kubernetes CronJobs that already exist. It does not create or delete CronJob objects. Trigger creates a Job from the template. kube-controller still owns the cron math.",
     emptyCron: "Choose a cluster to load CronJobs. An empty list usually means the allow-list or kubeconfig path.",
     load: "Load",
     namespace: "Namespace",
@@ -525,7 +529,7 @@ async function renderCronJobs() {
     <td class="actions">
       <button class="btn small" data-action="trigger-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(t("trigger"))}</button>
       <button class="btn ghost small" data-action="${c.suspend ? "resume-cj" : "suspend-cj"}" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(c.suspend ? t("resume") : t("suspend"))}</button>
-      <button class="btn ghost small" data-action="edit-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}" data-schedule="${esc(c.schedule)}" data-policy="${esc(c.concurrencyPolicy || "Allow")}">${esc(t("edit"))}</button>
+      <button class="btn ghost small" data-action="edit-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}" data-schedule="${esc(c.schedule)}" data-policy="${esc(c.concurrencyPolicy || "Allow")}" data-tz="${esc(c.timeZone || "")}">${esc(t("edit"))}</button>
     </td>
   </tr>`).join("");
   return layout(t("cronjobs"), "", `
@@ -608,13 +612,14 @@ function clusterForm(c) {
   </form>`;
 }
 
-function cronForm(ns, name, schedule, policy) {
+function cronForm(ns, name, schedule, policy, timeZone) {
   const policies = ["Allow", "Forbid", "Replace"].map((p) => `<option ${p === policy ? "selected" : ""}>${p}</option>`).join("");
   return `<form data-form="cronjob" class="grid-form">
     <input type="hidden" name="namespace" value="${esc(ns)}">
     <input type="hidden" name="name" value="${esc(name)}">
     <label class="field span-2">${esc(t("schedule"))}<input name="schedule" required value="${esc(schedule)}"></label>
-    <div class="span-2 help">Kubernetes cron：分 时 日 月 周。不要填写 Quartz 秒字段。</div>
+    <div class="span-2 help">${esc(t("scheduleHelp"))}</div>
+    <label class="field">${esc(t("timeZone"))}<input name="timeZone" value="${esc(timeZone || "")}" placeholder="UTC"></label>
     <label class="field">${esc(t("concurrency"))}<select name="concurrencyPolicy">${policies}</select></label>
     <label class="field">successfulJobsHistoryLimit<input name="successfulJobsHistoryLimit" type="number" min="0" max="100" value="3"></label>
     <label class="field">failedJobsHistoryLimit<input name="failedJobsHistoryLimit" type="number" min="0" max="100" value="1"></label>
@@ -739,7 +744,7 @@ document.getElementById("app").addEventListener("click", async (ev) => {
       return render();
     }
     if (action === "edit-cj") {
-      state.modal = { title: t("edit"), body: cronForm(btn.dataset.ns, btn.dataset.name, btn.dataset.schedule, btn.dataset.policy) };
+      state.modal = { title: t("edit"), body: cronForm(btn.dataset.ns, btn.dataset.name, btn.dataset.schedule, btn.dataset.policy, btn.dataset.tz) };
       return render();
     }
   } catch (e) {
@@ -847,6 +852,7 @@ document.getElementById("app").addEventListener("submit", async (ev) => {
       const name = fd.get("name");
       const body = {
         schedule: fd.get("schedule"),
+        timeZone: String(fd.get("timeZone") || "").trim(),
         concurrencyPolicy: fd.get("concurrencyPolicy"),
         successfulJobsHistoryLimit: Number(fd.get("successfulJobsHistoryLimit")),
         failedJobsHistoryLimit: Number(fd.get("failedJobsHistoryLimit")),
