@@ -19,7 +19,7 @@ cleanup() {
 
 on_err() {
   echo "---- xxl-core compose logs ----" >&2
-  "${compose[@]}" --profile xxl-core logs --no-color --tail 200 >&2 || true
+  "${compose[@]}" --profile xxl-core --profile xxl-core-it logs --no-color --tail 200 >&2 || true
   cleanup
   exit 1
 }
