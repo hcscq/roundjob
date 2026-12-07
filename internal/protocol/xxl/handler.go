@@ -1,8 +1,10 @@
 package xxl
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -99,8 +101,8 @@ func (h *Handler) registryRemove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
-	var items []HandleCallback
-	if err := decodeLoose(r, &items); err != nil {
+	items, err := decodeCallbacks(r)
+	if err != nil {
 		WriteReturn(w, CodeFail, "invalid callback body", nil)
 		return
 	}
@@ -133,6 +135,39 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 func decodeLoose(r *http.Request, dst any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
 	return dec.Decode(dst)
+}
+
+// decodeCallbacks accepts the 2.x JSON array and the 3.5.0 callbackList object.
+func decodeCallbacks(r *http.Request) ([]HandleCallback, error) {
+	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseCallbacks(raw)
+}
+
+func parseCallbacks(raw []byte) ([]HandleCallback, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if raw[0] == '[' {
+		var items []HandleCallback
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return nil, err
+		}
+		return items, nil
+	}
+	var wrap struct {
+		CallbackList []HandleCallback `json:"callbackList"`
+	}
+	if err := json.Unmarshal(raw, &wrap); err != nil {
+		return nil, err
+	}
+	if wrap.CallbackList == nil {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return wrap.CallbackList, nil
 }
 
 func subtleMismatch(want, got string) bool {

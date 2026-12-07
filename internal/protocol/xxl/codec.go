@@ -21,7 +21,9 @@ func WriteReturn(w http.ResponseWriter, code int, msg string, content any) {
 			raw = b
 		}
 	}
-	_ = json.NewEncoder(w).Encode(ReturnT{Code: code, Msg: m, Content: raw})
+	// content is the 2.x field. data is the 3.x field. Same payload, so either
+	// generation of xxl-job-core accepts the envelope.
+	_ = json.NewEncoder(w).Encode(ReturnT{Code: code, Msg: m, Content: raw, Data: raw})
 }
 
 func decodeJSON(r *http.Request, dst any) error {

@@ -1,0 +1,61 @@
+# Official xxl-job-core 3.5.0 overlay. Use it with deploy/docker-compose.yml.
+# The access token and admin/admin login match the dev compose file. They are
+# local-dev defaults, not production secrets.
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.xxl-core.yml \
+#     --profile xxl-core up -d --build --wait
+#
+# The stub demo profile is unchanged. This file only adds the official executor
+# and points both schedulers at POST /trigger.
+
+services:
+  scheduler-1:
+    environment:
+      ROUNDJOB_EXECUTOR_TRIGGER_PATH: /trigger
+
+  scheduler-2:
+    environment:
+      ROUNDJOB_EXECUTOR_TRIGGER_PATH: /trigger
+
+  xxl-core:
+    profiles: ["xxl-core"]
+    build:
+      context: ../test/xxl-core
+    environment:
+      XXL_ADMIN: http://scheduler-1:8080/xxl-job-admin
+      XXL_APP: core-executor
+      XXL_TOKEN: roundjob-dev-token
+      XXL_PORT: "9999"
+      XXL_ADDRESS: http://xxl-core:9999/
+    ports:
+      - "9999:9999"
+    depends_on:
+      scheduler-1:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo >/dev/tcp/127.0.0.1/9999'"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 25s
+
+  xxl-core-it:
+    profiles: ["xxl-core-it"]
+    image: golang:1.22
+    working_dir: /src
+    volumes:
+      - ..:/src
+    environment:
+      GOCACHE: /tmp/gocache
+      GOPATH: /tmp/gopath
+      ROUNDJOB_IT_URL: http://scheduler-1:8080
+      ROUNDJOB_IT_TOKEN: roundjob-dev-token
+      ROUNDJOB_IT_APP: core-executor
+      ROUNDJOB_IT_USER: admin
+      ROUNDJOB_IT_PASSWORD: admin
+    command: ["go", "test", "-mod=readonly", "-tags", "integration", "-count=1", "-timeout", "180s", "./test/xxlcore/"]
+    depends_on:
+      xxl-core:
+        condition: service_healthy
+      scheduler-1:
+        condition: service_healthy

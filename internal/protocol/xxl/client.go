@@ -11,8 +11,12 @@ import (
 	"time"
 )
 
-// Client calls an executor. TriggerPath defaults to /run.
-// Confirm /run versus /trigger against the target xxl-job-core version.
+// Client calls an executor. TriggerPath defaults to /run (xxl-job-core 2.x).
+// xxl-job-core 3.5.0 serves the same TriggerRequest on POST /trigger; set
+// ROUNDJOB_EXECUTOR_TRIGGER_PATH=/trigger for that generation.
+//
+// Every call sends XXL-JOB-APPNAME when the caller passes an app name.
+// 3.5.0 rejects the request when that header or the access token is blank.
 type Client struct {
 	token       string
 	triggerPath string
@@ -40,8 +44,9 @@ func NewClient(token, triggerPath string, timeout time.Duration) *Client {
 }
 
 // Beat is the FAILOVER heartbeat. BUSYOVER is a different call (idleBeat) and is not used here.
-func (c *Client) Beat(ctx context.Context, addr string) error {
-	code, _, err := c.post(ctx, addr, "/beat", map[string]any{})
+// appName is the executor AppName sent as XXL-JOB-APPNAME.
+func (c *Client) Beat(ctx context.Context, addr, appName string) error {
+	code, _, err := c.post(ctx, addr, appName, "/beat", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -52,24 +57,24 @@ func (c *Client) Beat(ctx context.Context, addr string) error {
 }
 
 // IdleBeat asks whether one job id is idle. It is not an instance-wide load signal.
-func (c *Client) IdleBeat(ctx context.Context, addr string, jobID int64) (int, string, error) {
-	return c.post(ctx, addr, "/idleBeat", IdleBeatParam{JobID: jobID})
+func (c *Client) IdleBeat(ctx context.Context, addr, appName string, jobID int64) (int, string, error) {
+	return c.post(ctx, addr, appName, "/idleBeat", IdleBeatParam{JobID: jobID})
 }
 
 // Run posts TriggerParam to the configured trigger path.
-func (c *Client) Run(ctx context.Context, addr string, p TriggerParam) (int, string, error) {
-	return c.post(ctx, addr, c.triggerPath, p)
+func (c *Client) Run(ctx context.Context, addr, appName string, p TriggerParam) (int, string, error) {
+	return c.post(ctx, addr, appName, c.triggerPath, p)
 }
 
 // Kill asks the executor to stop a job id.
-func (c *Client) Kill(ctx context.Context, addr string, jobID int64) (int, string, error) {
-	return c.post(ctx, addr, "/kill", KillParam{JobID: jobID})
+func (c *Client) Kill(ctx context.Context, addr, appName string, jobID int64) (int, string, error) {
+	return c.post(ctx, addr, appName, "/kill", KillParam{JobID: jobID})
 }
 
-// FetchLog reads rolling executor output.
-func (c *Client) FetchLog(ctx context.Context, addr string, p LogParam) (LogResult, error) {
+// FetchLog reads rolling executor output. p is normalized so both date spellings are sent.
+func (c *Client) FetchLog(ctx context.Context, addr, appName string, p LogParam) (LogResult, error) {
 	var zero LogResult
-	body, err := c.postRaw(ctx, addr, "/log", p)
+	body, err := c.postRaw(ctx, addr, appName, "/log", p.withBothDates())
 	if err != nil {
 		return zero, err
 	}
@@ -84,18 +89,19 @@ func (c *Client) FetchLog(ctx context.Context, addr string, p LogParam) (LogResu
 		}
 		return zero, fmt.Errorf("log code %d: %s", env.Code, msg)
 	}
-	if len(env.Content) == 0 || string(env.Content) == "null" {
+	raw := env.payload()
+	if len(raw) == 0 || string(raw) == "null" {
 		return zero, nil
 	}
 	var result LogResult
-	if err := json.Unmarshal(env.Content, &result); err != nil {
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return zero, err
 	}
 	return result, nil
 }
 
-func (c *Client) post(ctx context.Context, addr, path string, payload any) (int, string, error) {
-	body, err := c.postRaw(ctx, addr, path, payload)
+func (c *Client) post(ctx context.Context, addr, appName, path string, payload any) (int, string, error) {
+	body, err := c.postRaw(ctx, addr, appName, path, payload)
 	if err != nil {
 		return 0, "", err
 	}
@@ -110,7 +116,7 @@ func (c *Client) post(ctx context.Context, addr, path string, payload any) (int,
 	return env.Code, msg, nil
 }
 
-func (c *Client) postRaw(ctx context.Context, addr, path string, payload any) ([]byte, error) {
+func (c *Client) postRaw(ctx context.Context, addr, appName, path string, payload any) ([]byte, error) {
 	buf := &bytes.Buffer{}
 	if payload == nil {
 		buf.WriteString("{}")
@@ -124,6 +130,9 @@ func (c *Client) postRaw(ctx context.Context, addr, path string, payload any) ([
 	req.Header.Set("Content-Type", ContentTypeJSON)
 	if c.token != "" {
 		req.Header.Set(HeaderAccessToken, c.token)
+	}
+	if appName != "" {
+		req.Header.Set(HeaderAppName, appName)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

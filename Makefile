@@ -1,4 +1,4 @@
-.PHONY: test fmt up demo
+.PHONY: test fmt up demo xxl-core-it
 
 test:
 	go test ./...
@@ -11,3 +11,6 @@ up:
 
 demo:
 	docker compose -f deploy/docker-compose.yml --profile demo up --build
+
+xxl-core-it:
+	bash scripts/xxl-core-it.sh

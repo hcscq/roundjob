@@ -1,8 +1,14 @@
 package auth
 
 import (
+	"context"
+	"log/slog"
 	"testing"
 	"time"
+
+	"github.com/roundjob/roundjob/internal/config"
+	"github.com/roundjob/roundjob/internal/store"
+	"github.com/roundjob/roundjob/internal/store/mem"
 )
 
 func TestSignAndParse(t *testing.T) {
@@ -30,3 +36,24 @@ func TestSignAndParse(t *testing.T) {
 		t.Fatal("expected expiry")
 	}
 }
+
+type conflictUsers struct {
+	*mem.Store
+}
+
+func (conflictUsers) CreateUser(context.Context, string, string, string) error {
+	return store.ErrConflict
+}
+
+func TestBootstrapIgnoresReplicaRace(t *testing.T) {
+	repo := &conflictUsers{Store: mem.New()}
+	cfg := config.Config{Env: "development", AdminUser: "admin", AdminPassword: "admin"}
+	logger := slog.New(slog.NewTextHandler(nopWriter{}, nil))
+	if err := Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type nopWriter struct{}
+
+func (nopWriter) Write(p []byte) (int, error) { return len(p), nil }

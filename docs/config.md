@@ -19,7 +19,7 @@
 | `ROUNDJOB_REGISTRY_TTL` | `90s` | 注册心跳寿命 |
 | `ROUNDJOB_TRIGGER_LOCK_TTL` | `60s` | `lock:trigger:{jobId}:{fireTimeMs}` |
 | `ROUNDJOB_XXL_PREFIX` | `/xxl-job-admin` | 不能是 `/api` 或 `/k8s` |
-| `ROUNDJOB_EXECUTOR_TRIGGER_PATH` | `/run` | 执行器触发路径 |
+| `ROUNDJOB_EXECUTOR_TRIGGER_PATH` | `/run` | 执行器触发路径。2.x 用 `/run`，xxl-job-core 3.5.0 用 `/trigger` |
 | `ROUNDJOB_EXECUTOR_HTTP_TIMEOUT` | `3s` | 调用执行器的 HTTP 超时 |
 | `ROUNDJOB_TIMEZONE` | `Local` | Quartz 表达式按这个时区解释，例如 `Asia/Shanghai` 或 `UTC` |
 | `ROUNDJOB_LOG_LEVEL` | `info` | `debug` `info` `warn` `error` |

@@ -5,9 +5,11 @@ info:
   description: |
     Stateless XXL-JOB compatible scheduler admin with app-level round-robin
     and a separate Kubernetes CronJob control plane.
-    Executor protocol field `logDateTim` is the historical spelling used by callbacks and `/log`.
-    Trigger requests use `logDateTime`. The default executor trigger path is `/run`;
-    confirm `/run` versus `/trigger` against the target xxl-job-core version.
+    2.x callbacks and `/log` use `logDateTim`. xxl-job-core 3.5.0 uses `logDateTime`,
+    wraps callbacks in `callbackList`, and returns payloads in `data` as well as `content`.
+    Trigger requests use `logDateTime`. The default executor trigger path is `/run` (2.x);
+    xxl-job-core 3.5.0 uses `/trigger` (`ROUNDJOB_EXECUTOR_TRIGGER_PATH`).
+    Calls to the executor include `XXL-JOB-APPNAME`.
   license:
     name: Apache-2.0
 servers:
@@ -149,19 +151,33 @@ paths:
     post:
       tags: [xxl]
       summary: Job handle callback
-      description: The array element uses logDateTim (historical spelling, no second e).
+      description: |
+        2.x posts a JSON array whose time field is logDateTim.
+        xxl-job-core 3.5.0 posts {"callbackList":[...]} and spells the time logDateTime.
       parameters:
         - in: header
           name: XXL-JOB-ACCESS-TOKEN
           schema: {type: string}
+        - in: header
+          name: XXL-JOB-APPNAME
+          schema: {type: string}
+          description: Sent by xxl-job-core 3.5.0. RoundJob does not require it.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: array
-              items:
-                $ref: "#/components/schemas/HandleCallback"
+              oneOf:
+                - type: array
+                  items:
+                    $ref: "#/components/schemas/HandleCallback"
+                - type: object
+                  required: [callbackList]
+                  properties:
+                    callbackList:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/HandleCallback"
       responses:
         "200":
           description: ReturnT
@@ -291,7 +307,8 @@ components:
       type: object
       properties:
         logId: {type: integer, format: int64}
-        logDateTim: {type: integer, format: int64, description: Historical field name}
+        logDateTim: {type: integer, format: int64, description: 2.x field name}
+        logDateTime: {type: integer, format: int64, description: xxl-job-core 3.5.0 field name}
         handleCode: {type: integer}
         handleMsg: {type: string}
     TriggerParam:
@@ -315,4 +332,5 @@ components:
       properties:
         code: {type: integer, description: "200 success, 500 failure"}
         msg: {type: string, nullable: true}
-        content: {}
+        content: {description: 2.x payload}
+        data: {description: xxl-job-core 3.x payload; same value as content}
