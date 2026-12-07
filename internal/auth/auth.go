@@ -146,6 +146,14 @@ func Bootstrap(ctx context.Context, repo store.Repository, cfg config.Config, lo
 		user = "admin"
 	}
 	if err := repo.CreateUser(ctx, user, string(hash), "ADMIN"); err != nil {
+		// Two replicas can both observe an empty user table. The loser of the
+		// unique insert should keep running; the winner already created admin.
+		if errors.Is(err, store.ErrConflict) {
+			if logger != nil {
+				logger.Info("admin user already bootstrapped by another replica", "username", user)
+			}
+			return nil
+		}
 		return err
 	}
 	if devDefault && logger != nil {
