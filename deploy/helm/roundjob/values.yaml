@@ -33,11 +33,19 @@ config:
   timezone: UTC
   logLevel: info
   k8sEnabled: "true"
+  # Hard cap for every cluster row, not only the bootstrap seed.
   # Comma-separated. "*" grants the ClusterRole in every namespace.
   # An empty list creates no binding, and the process rejects CronJob calls.
   k8sNamespaceAllowlist: "default"
+  # Absolute directory for kubeconfig files. Empty is fine for in-cluster only.
+  k8sKubeconfigDir: ""
   k8sInCluster: "true"
   k8sDefaultCluster: default
+  # Hosts and CIDRs that may receive the access token. Empty allows any host
+  # that is not link-local, metadata, unspecified, or multicast.
+  # Loopback is denied in production unless this list names it, or the flag below is true.
+  executorAddressAllowlist: ""
+  executorAllowLoopback: "false"
   adminUser: admin
   allowEmptyAccessToken: "false"
 

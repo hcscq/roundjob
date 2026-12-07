@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/roundjob/roundjob/internal/job"
 )
 
 // Client calls an executor. TriggerPath defaults to /run (xxl-job-core 2.x).
@@ -17,9 +20,12 @@ import (
 //
 // Every call sends XXL-JOB-APPNAME when the caller passes an app name.
 // 3.5.0 rejects the request when that header or the access token is blank.
+// Addresses are checked before the access token is attached. The client does
+// not use HTTP_PROXY, so a proxy cannot skip that check.
 type Client struct {
 	token       string
 	triggerPath string
+	policy      job.AddressPolicy
 	http        *http.Client
 }
 
@@ -31,16 +37,43 @@ func NewClient(token, triggerPath string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	return &Client{
+	c := &Client{
 		token:       token,
 		triggerPath: triggerPath,
-		http: &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+		policy:      job.AddressPolicy{},
+	}
+	c.http = &http.Client{
+		Timeout:   timeout,
+		Transport: c.transport(),
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
 		},
 	}
+	return c
+}
+
+// SetAddressPolicy replaces the dial policy. The default policy already
+// refuses link-local and metadata destinations and allows loopback.
+func (c *Client) SetAddressPolicy(p job.AddressPolicy) {
+	c.policy = p
+	if c.http != nil {
+		c.http.Transport = c.transport()
+	}
+}
+
+func (c *Client) transport() http.RoundTripper {
+	var base *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		base = dt.Clone()
+	} else {
+		base = &http.Transport{}
+	}
+	// Proxy would connect before DialContext and could forward the token.
+	base.Proxy = nil
+	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return c.policy.DialContext(ctx, network, addr)
+	}
+	return base
 }
 
 // Beat is the FAILOVER heartbeat.
@@ -118,6 +151,9 @@ func (c *Client) post(ctx context.Context, addr, appName, path string, payload a
 }
 
 func (c *Client) postRaw(ctx context.Context, addr, appName, path string, payload any) ([]byte, error) {
+	if err := c.policy.CheckURL(addr); err != nil {
+		return nil, err
+	}
 	buf := &bytes.Buffer{}
 	if payload == nil {
 		buf.WriteString("{}")

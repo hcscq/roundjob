@@ -185,20 +185,27 @@ paths:
     get:
       tags: [k8s]
       summary: List Kubernetes connection references
+      description: kubeconfigPath is not returned. kubeconfigConfigured reports whether a file is set.
       security: [{bearer: []}]
       responses:
         "200":
-          description: clusters (no credentials)
+          description: clusters (no credentials and no kubeconfig path)
     post:
       tags: [k8s]
       summary: Create a connection reference
-      description: Token, kubeconfig contents, and certificates are rejected.
+      description: |
+        Requires k8s:admin (the ADMIN role). Token, kubeconfig contents, and certificates are rejected.
+        kubeconfigPath must be an absolute file inside ROUNDJOB_K8S_KUBECONFIG_DIR.
+        apiServer cannot retarget the host stored in that file.
+        The namespace allow-list is intersected with ROUNDJOB_K8S_NAMESPACE_ALLOWLIST.
       security: [{bearer: []}]
       responses:
         "201":
-          description: created
+          description: created, without kubeconfigPath
         "400":
-          description: secret material or invalid name
+          description: secret material, path, allow-list, or invalid name
+        "403":
+          description: k8s:write is not enough
   /k8s/cron/next:
     get:
       tags: [k8s]

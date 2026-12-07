@@ -3,9 +3,11 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -306,5 +308,25 @@ func TestCallbackUpdatesHandle(t *testing.T) {
 	}
 	if got.HandleCode != 200 || got.HandleMsg != "done" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestClipStaysOnUTF8Boundary(t *testing.T) {
+	if clip("abc", 10) != "abc" || clip("abc", 3) != "abc" || clip("", 4) != "" || clip("abcd", 0) != "" {
+		t.Fatal("ascii clip")
+	}
+	if clip("a你b", 2) != "a" || clip("a你b", 1) != "a" || clip("a你b", 4) != "a你" {
+		t.Fatalf("mixed %q %q %q", clip("a你b", 2), clip("a你b", 1), clip("a你b", 4))
+	}
+	if clip("🙂", 3) != "" || clip("🙂x", 4) != "🙂" {
+		t.Fatalf("emoji %q %q", clip("🙂", 3), clip("🙂x", 4))
+	}
+	long := strings.Repeat("你", 2000)
+	out := clip(long, 4000)
+	if !utf8.ValidString(out) || len(out) > 4000 || len(out) != 3999 {
+		t.Fatalf("chinese len=%d valid=%v", len(out), utf8.ValidString(out))
+	}
+	if strings.ContainsRune(out, utf8.RuneError) && !utf8.ValidString(out) {
+		t.Fatal("invalid sequence")
 	}
 }

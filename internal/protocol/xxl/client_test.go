@@ -3,11 +3,14 @@ package xxl
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/roundjob/roundjob/internal/job"
 )
 
 func TestClientSendsAppNameAndReadsData(t *testing.T) {
@@ -80,5 +83,42 @@ func TestClientReadsLegacyContent(t *testing.T) {
 	}
 	if log.LogContent != "stub\n" || !log.IsEnd {
 		t.Fatalf("%+v", log)
+	}
+}
+
+func TestClientDoesNotSendTokenToDeniedAddress(t *testing.T) {
+	hit := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit++
+		if r.Header.Get(HeaderAccessToken) != "" {
+			t.Errorf("access token was sent")
+		}
+		_, _ = w.Write([]byte(`{"code":200,"msg":"ok"}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	c := NewClient("sekret", "/run", time.Second)
+	if _, _, err := c.Run(context.Background(), "http://169.254.169.254/latest/meta-data/", "app", TriggerParam{}); err == nil {
+		t.Fatal("metadata address was accepted")
+	}
+	if hit != 0 {
+		t.Fatalf("metadata request was sent, hits=%d", hit)
+	}
+
+	p, err := job.ParseAddressPolicy("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetAddressPolicy(p)
+	if _, _, err := c.Run(context.Background(), srv.URL, "app", TriggerParam{JobID: 1}); err == nil || hit != 0 {
+		t.Fatalf("loopback dialed: err=%v hits=%d", err, hit)
+	}
+
+	p.Lookup = func(context.Context, string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("169.254.169.254")}, nil
+	}
+	c.SetAddressPolicy(p)
+	if _, _, err := c.Run(context.Background(), "http://evil.test:9999/", "app", TriggerParam{}); err == nil || hit != 0 {
+		t.Fatalf("dns rebinding dialed: err=%v hits=%d", err, hit)
 	}
 }

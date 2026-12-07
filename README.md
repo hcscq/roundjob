@@ -138,6 +138,8 @@ go run ./cmd/scheduler
 
 模式表在 `internal/store/pg/sql/001_init.sql`，启动时迁移。`migrations/001_init.sql` 指向同一文件。
 
+集群连接的 kubeconfig 路径、`apiServer`、in-cluster 和命名空间上限不能由 OPERATOR 修改。默认集群只在同名行不存在时插入，重启不会盖掉控制台里改过的白名单。手动执行器地址不能指向链路本地或云元数据，生产环境用 `ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST` 收紧目标。细节见 [配置](docs/config.md) 和 [架构](docs/architecture.md)。
+
 ## English
 
 RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP contract. PostgreSQL holds apps, jobs, dispatch logs, a small RBAC schema, and Kubernetes connection references. Redis holds the executor registry with TTL, the `lock:trigger:{jobId}:{fireTimeMs}` slot lock, and the round-robin cursors. Every replica runs the API, the XXL protocol, the scheduler tick, and the CronJob management plane. There is no leader election.
@@ -148,7 +150,7 @@ The default executor trigger path is `/run` (xxl-job-core 2.x). xxl-job-core 3.5
 
 `bash scripts/k8s-cronjob-it.sh` accepts CronJob list, get, update, suspend, resume, and trigger against a local kind cluster. RoundJob does not create or delete CronJob objects. See [docs/k8s-cronjob-it.md](docs/k8s-cronjob-it.md).
 
-Production refuses to start with an empty access token unless `ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true`. Secrets never go into Postgres: kubeconfig is a file path or the in-cluster service account.
+Production refuses to start with an empty access token unless `ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true`. Secrets never go into Postgres: kubeconfig is a file path inside `ROUNDJOB_K8S_KUBECONFIG_DIR`, or the in-cluster service account when `ROUNDJOB_K8S_IN_CLUSTER=true`. The API does not return that path. Changing a cluster connection requires ADMIN. `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` is a hard cap on every cluster row. Manual executor addresses require ADMIN and are refused when they target link-local or metadata hosts; set `ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST` to limit where the access token is sent. See [configuration](docs/config.md).
 
 ```bash
 docker compose -f deploy/docker-compose.yml up --build

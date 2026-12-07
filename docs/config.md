@@ -24,12 +24,21 @@
 | `ROUNDJOB_TIMEZONE` | `Local` | Quartz 表达式按这个时区解释，例如 `Asia/Shanghai` 或 `UTC` |
 | `ROUNDJOB_LOG_LEVEL` | `info` | `debug` `info` `warn` `error` |
 | `ROUNDJOB_K8S_ENABLED` | `true` | `false` 时 `/k8s/*` 返回 503 |
-| `ROUNDJOB_K8S_KUBECONFIG` | 空 | 文件路径。设置后启动时写入名为 `ROUNDJOB_K8S_DEFAULT_CLUSTER` 的连接引用 |
-| `ROUNDJOB_K8S_IN_CLUSTER` | `false` | 使用 Pod 的 ServiceAccount |
+| `ROUNDJOB_K8S_KUBECONFIG` | 空 | 绝对路径。只在名为 `ROUNDJOB_K8S_DEFAULT_CLUSTER` 的行还不存在时写入。重启不会覆盖控制台改过的行 |
+| `ROUNDJOB_K8S_KUBECONFIG_DIR` | kubeconfig 所在目录 | kubeconfig 文件必须落在这个目录里（`Clean` 之后的路径前缀，拒绝 `..` 和 `/dir-evil`）。API 与进程加载都会检查，符号链接的目标也必须仍在目录内 |
+| `ROUNDJOB_K8S_IN_CLUSTER` | `false` | 为 `true` 时才允许使用 Pod 的 ServiceAccount。控制台不能在进程未开启时把某条连接改成 in-cluster |
 | `ROUNDJOB_K8S_DEFAULT_CLUSTER` | `default` | |
-| `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` | 空 | 逗号分隔，`*` 表示不限制。空名单会拒绝 CronJob 操作。in-cluster 时 Helm 只在这些命名空间（或 `*` 的全集群）授予 batch 权限，命名空间必须已经存在 |
+| `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` | 空 | 进程级硬上限，不是只在启动时种进数据库的种子。每条连接的白名单都会和它求交。空名单拒绝全部 CronJob 操作。连接上写 `*` 且这里不是 `*` 时，保存结果是这个上限本身，调用时也不会列出上限之外的命名空间。`*` 表示进程不额外限制。in-cluster 时 Helm 按同一份名单授予 batch 权限，命名空间必须已经存在 |
+| `ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST` | 空 | 手动地址和自动注册地址在拨号前都会检查。空名单允许除链路本地、云元数据、未指定地址和组播以外的主机，因此现有的内网执行器不用改配置。条目是主机名、IP 或 CIDR，不能把 `169.254.169.254`、`fd00:ec2::254`、`100.100.100.200` 或 `metadata.google.internal` 重新放行。生产环境应写成执行器所在的网段 |
+| `ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK` | 非生产为 `true`，生产为 `false` | 空名单时是否允许 `127.0.0.0/8` 和 `::1`。允许名单里写明 `127.0.0.0/8` 时，即使这个值为 false 也可以访问环回。执行器调用不走 `HTTP_PROXY` / `HTTPS_PROXY` |
 | `ROUNDJOB_INSTANCE_ID` | 主机名-pid | 日志与响应头 `X-Roundjob-Instance` |
 
 Compose 示例把访问令牌设成 `roundjob-dev-token`，这是显式配置，不是程序里写死的生产默认值。
 
-Kubernetes 连接引用的敏感材料只能来自 kubeconfig 文件或 Pod 的 ServiceAccount。API 若收到 `token`、`bearerToken`、`kubeconfig`、`clientCertificate`、`password` 字段会直接 400。
+Kubernetes 连接引用的敏感材料只能来自 kubeconfig 文件或 Pod 的 ServiceAccount。API 若收到 `token`、`bearerToken`、`kubeconfig`、`clientCertificate`、`password` 字段会直接 400。响应不返回 `kubeconfigPath`，只返回 `kubeconfigConfigured`。编辑时路径留空会保留原来的文件。`apiServer` 不能把 kubeconfig 里的地址改到另一台服务器上再沿用其中的 token 或证书；留空则使用文件里的地址。
+
+创建、修改、删除集群连接需要 `k8s:admin`。ADMIN 角色的 `*` 包含这项权限。OPERATOR 仍有 `k8s:write`，可以暂停、恢复、修改和触发 CronJob，但不能改连接。
+
+手动录入执行器地址（`addressType=1`）会收到集群访问令牌。只有 `job:admin`（同样由 ADMIN 的 `*` 覆盖）能新建或修改这类地址。危险目的地在保存和拨号时都会拒绝。调度日志和回调文本按 UTF-8 字符边界截断，不会把半个字符写进 PostgreSQL。
+
+默认集群行使用 `INSERT ... ON CONFLICT (name) DO NOTHING`。多副本同时启动不会因为冲突退出，也不会在每次重启时盖掉控制台改过的白名单或 kubeconfig 路径。要让新的环境变量生效，在控制台改这条连接，或删掉该行后重启。进程白名单仍然是硬上限，所以库里留下的 `*` 也不能超出 `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST`。

@@ -35,7 +35,11 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	views := make([]clusterView, 0, len(items))
+	for _, c := range items {
+		views = append(views, toClusterView(c))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": views})
 }
 
 func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +48,7 @@ func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, c)
+	writeJSON(w, http.StatusOK, toClusterView(c))
 }
 
 func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
@@ -52,12 +56,15 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.finishCluster(w, &c) {
+		return
+	}
 	out, err := s.repo.CreateCluster(r.Context(), c)
 	if err != nil {
 		s.mapStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, out)
+	writeJSON(w, http.StatusCreated, toClusterView(out))
 }
 
 func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
@@ -70,13 +77,20 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	// The API never returns the path, so an empty value on edit keeps the stored file.
+	if strings.TrimSpace(c.KubeconfigPath) == "" && !c.InCluster {
+		c.KubeconfigPath = cur.KubeconfigPath
+	}
+	if !s.finishCluster(w, &c) {
+		return
+	}
 	c.ID = cur.ID
 	out, err := s.repo.UpdateCluster(r.Context(), c)
 	if err != nil {
 		s.mapStore(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, toClusterView(out))
 }
 
 func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
@@ -113,14 +127,51 @@ func (s *Server) readCluster(w http.ResponseWriter, r *http.Request, pathName st
 		writeErr(w, http.StatusBadRequest, "cluster name must be a DNS label")
 		return store.Cluster{}, false
 	}
-	if !body.InCluster && body.KubeconfigPath == "" {
-		writeErr(w, http.StatusBadRequest, "set kubeconfigPath or inCluster; do not put credentials in apiServer")
-		return store.Cluster{}, false
-	}
 	return store.Cluster{
 		Name: body.Name, APIServer: body.APIServer, KubeconfigPath: body.KubeconfigPath,
 		InCluster: body.InCluster, NamespaceAllowlist: body.NamespaceAllowlist,
 	}, true
+}
+
+// clusterView is the console projection. kubeconfigPath is omitted so a
+// viewer cannot learn a filesystem path that may hold a bearer token.
+type clusterView struct {
+	ID                   int64     `json:"id"`
+	Name                 string    `json:"name"`
+	APIServer            string    `json:"apiServer,omitempty"`
+	KubeconfigConfigured bool      `json:"kubeconfigConfigured"`
+	InCluster            bool      `json:"inCluster"`
+	NamespaceAllowlist   string    `json:"namespaceAllowlist"`
+	CreatedAt            time.Time `json:"createdAt"`
+	UpdatedAt            time.Time `json:"updatedAt"`
+}
+
+func toClusterView(c store.Cluster) clusterView {
+	return clusterView{
+		ID: c.ID, Name: c.Name, APIServer: c.APIServer,
+		KubeconfigConfigured: strings.TrimSpace(c.KubeconfigPath) != "",
+		InCluster:            c.InCluster,
+		NamespaceAllowlist:   c.NamespaceAllowlist,
+		CreatedAt:            c.CreatedAt, UpdatedAt: c.UpdatedAt,
+	}
+}
+
+func (s *Server) finishCluster(w http.ResponseWriter, c *store.Cluster) bool {
+	if err := cronjob.ValidateConnection(s.k8sPolicy, *c); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	allow, err := cronjob.NormalizeAllowlist(s.cfg.K8sNamespaceAllowlist, c.NamespaceAllowlist)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	c.NamespaceAllowlist = allow
+	if err := cronjob.CheckAPIServer(s.k8sPolicy, *c); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return true
 }
 
 func (s *Server) listCronJobs(w http.ResponseWriter, r *http.Request) {
@@ -228,16 +279,30 @@ func (s *Server) mapK8s(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound) || apierrors.IsNotFound(err):
 		writeErr(w, http.StatusNotFound, "not found")
 	case apierrors.IsInvalid(err) || apierrors.IsBadRequest(err):
-		writeErr(w, http.StatusBadRequest, err.Error())
+		s.log.Error("k8s", "err", err)
+		writeErr(w, http.StatusBadRequest, publicK8sMessage(err))
 	case apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err):
-		writeErr(w, http.StatusBadGateway, err.Error())
+		s.log.Error("k8s", "err", err)
+		writeErr(w, http.StatusBadGateway, publicK8sMessage(err))
 	default:
-		msg := err.Error()
-		if strings.Contains(msg, "not found") {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			s.log.Error("k8s", "err", err)
 			writeErr(w, http.StatusNotFound, "not found")
 			return
 		}
 		s.log.Error("k8s", "err", err)
-		writeErr(w, http.StatusBadGateway, msg)
+		writeErr(w, http.StatusBadGateway, "kubernetes request failed")
 	}
+}
+
+// publicK8sMessage returns API-server text for status errors and a fixed
+// string otherwise. Local kubeconfig paths stay in the log, not the body.
+func publicK8sMessage(err error) string {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		if msg := strings.TrimSpace(status.Status().Message); msg != "" {
+			return msg
+		}
+	}
+	return "kubernetes request failed"
 }

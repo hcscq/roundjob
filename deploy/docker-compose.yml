@@ -34,6 +34,7 @@ services:
       - "6379:6379"
 
   scheduler-1:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: deploy/Dockerfile
@@ -68,6 +69,7 @@ services:
       start_period: 15s
 
   scheduler-2:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: deploy/Dockerfile

@@ -13,6 +13,9 @@ var (
 	ErrNotFound = errors.New("not found")
 	ErrConflict = errors.New("conflict")
 	ErrInUse    = errors.New("in use")
+	// ErrInvalidReference is a child row whose parent does not exist.
+	// Deleting a parent that still has children is ErrInUse, not this error.
+	ErrInvalidReference = errors.New("invalid reference")
 )
 
 // User is an operator account. PasswordHash is never serialized to the console.
@@ -93,6 +96,7 @@ type LogFilter struct {
 
 // Cluster is a Kubernetes connection reference.
 // KubeconfigPath is a filesystem path. Tokens and certificate data are not columns.
+// The HTTP API does not serialize KubeconfigPath; handlers return a redacted view.
 type Cluster struct {
 	ID                 int64     `json:"id"`
 	Name               string    `json:"name"`
@@ -151,5 +155,8 @@ type Repository interface {
 	GetCluster(ctx context.Context, id int64) (Cluster, error)
 	GetClusterByName(ctx context.Context, name string) (Cluster, error)
 	ListClusters(ctx context.Context) ([]Cluster, error)
+	// UpsertClusterByName inserts c when name is new and leaves an existing row
+	// unchanged, including a console-edited namespace allow-list. Concurrent
+	// replicas must not observe ErrConflict: the loser reads the winner's row.
 	UpsertClusterByName(ctx context.Context, c Cluster) (Cluster, error)
 }

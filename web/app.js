@@ -43,6 +43,7 @@ const I18N = {
     auto: "自动注册",
     manual: "手动录入",
     addressList: "地址列表",
+    manualHelp: "手动地址会收到集群访问令牌，不能指向链路本地或云元数据。只有 ADMIN 能改手动地址。用 ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST 限制主机。",
     sort: "排序",
     onlineMachines: "在线机器",
     emptyApps: "还没有执行器。先新建一个 AppName，再让执行器向 /xxl-job-admin/api/registry 注册。",
@@ -67,10 +68,12 @@ const I18N = {
     triggerCode: "触发",
     handleCode: "执行",
     emptyLogs: "还没有调度日志。",
-    clusterHelp: "只保存 kubeconfig 文件路径或 in-cluster 标记。不要把 token、证书或 kubeconfig 内容贴进数据库。",
+    clusterHelp: "连接只有 ADMIN 能改。响应不返回 kubeconfig 路径。路径必须在 ROUNDJOB_K8S_KUBECONFIG_DIR 内。apiServer 不能把文件里的地址改到别的服务器。白名单不能超过进程的 ROUNDJOB_K8S_NAMESPACE_ALLOWLIST。",
     allowlist: "命名空间白名单",
-    allowHelp: "逗号分隔。* 表示全部命名空间。空名单会拒绝所有操作。",
+    allowHelp: "逗号分隔，且必须是进程白名单的子集。进程白名单不是 * 时，这里写 * 会保存成那个上限，而不是全集群。",
     kubeconfig: "kubeconfig 路径",
+    kubeconfigSet: "已配置文件",
+    kubeconfigKeep: "留空则保持当前文件",
     inCluster: "使用 in-cluster 服务账号",
     apiServer: "API Server（可选）",
     schedule: "Schedule（5 段）",
@@ -140,6 +143,7 @@ const I18N = {
     auto: "Auto registry",
     manual: "Manual addresses",
     addressList: "Address list",
+    manualHelp: "Manual addresses receive the cluster access token and cannot target link-local or metadata hosts. Only ADMIN can change them. Set ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST to restrict hosts.",
     sort: "Sort",
     onlineMachines: "Online machines",
     emptyApps: "No executors yet. Create an AppName, then point an executor at /xxl-job-admin/api/registry.",
@@ -164,10 +168,12 @@ const I18N = {
     triggerCode: "Trigger",
     handleCode: "Handle",
     emptyLogs: "No dispatch logs yet.",
-    clusterHelp: "Store a kubeconfig path or the in-cluster flag. Do not paste tokens, certificates, or kubeconfig contents.",
+    clusterHelp: "Only ADMIN can change a connection. Responses omit the kubeconfig path. The file must sit in ROUNDJOB_K8S_KUBECONFIG_DIR. apiServer cannot retarget the host stored in that file. The allow-list cannot exceed ROUNDJOB_K8S_NAMESPACE_ALLOWLIST.",
     allowlist: "Namespace allow-list",
-    allowHelp: "Comma-separated. * allows every namespace. An empty list denies every call.",
+    allowHelp: "Comma-separated, and a subset of the process allow-list. If the process list is not *, a * here is saved as that cap rather than every namespace.",
     kubeconfig: "kubeconfig path",
+    kubeconfigSet: "file configured",
+    kubeconfigKeep: "Leave blank to keep the current file",
     inCluster: "Use the in-cluster service account",
     apiServer: "API server (optional)",
     schedule: "Schedule (5 fields)",
@@ -488,21 +494,28 @@ async function renderLogs() {
   `);
 }
 
+function clusterConn(c) {
+  if (c.inCluster) return t("inCluster");
+  if (c.kubeconfigConfigured) return t("kubeconfigSet");
+  return "—";
+}
+
 async function renderClusters() {
   const data = await api("/k8s/clusters");
+  const admin = state.me && state.me.role === "ADMIN";
   const rows = (data.items || []).map((c) => `<tr>
     <td class="mono">${esc(c.name)}</td>
-    <td class="mono">${esc(c.kubeconfigPath || (c.inCluster ? "in-cluster" : ""))}</td>
+    <td class="mono">${esc(clusterConn(c))}</td>
     <td>${esc(c.namespaceAllowlist || "")}</td>
     <td class="actions">
-      <button class="btn ghost small" data-action="edit-cluster" data-name="${esc(c.name)}">${esc(t("edit"))}</button>
-      <button class="btn bad small" data-action="delete-cluster" data-name="${esc(c.name)}">${esc(t("del"))}</button>
+      ${admin ? `<button class="btn ghost small" data-action="edit-cluster" data-name="${esc(c.name)}">${esc(t("edit"))}</button>
+      <button class="btn bad small" data-action="delete-cluster" data-name="${esc(c.name)}">${esc(t("del"))}</button>` : ""}
     </td>
   </tr>`).join("");
   state.cache.clusters = data.items || [];
   return layout(t("clusters"), "", `
     <div class="banner warn">${esc(t("clusterHelp"))}</div>
-    <div class="toolbar"><button class="btn" data-action="new-cluster">${esc(t("newCluster"))}</button></div>
+    <div class="toolbar">${admin ? `<button class="btn" data-action="new-cluster">${esc(t("newCluster"))}</button>` : ""}</div>
     <div class="panel"><table><thead><tr><th>${esc(t("title"))}</th><th>${esc(t("kubeconfig"))}</th><th>${esc(t("allowlist"))}</th><th></th></tr></thead>
     <tbody>${rows || `<tr><td colspan="4" class="empty">—</td></tr>`}</tbody></table></div>
   `);
@@ -568,6 +581,7 @@ function appForm(a) {
     </select></label>
     <label class="field">${esc(t("sort"))}<input name="sortOrder" type="number" value="${esc(a.sortOrder || 0)}"></label>
     <label class="field span-2">${esc(t("addressList"))}<input name="addressList" value="${esc(a.addressList || "")}" placeholder="http://10.0.0.1:9999/"></label>
+    <div class="span-2 help">${esc(t("manualHelp"))}</div>
     <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
   </form>`;
 }
@@ -607,7 +621,7 @@ function clusterForm(c) {
     <input type="hidden" name="original" value="${esc(c.name || "")}">
     <label class="field">${esc(t("title"))}<input name="name" required value="${esc(c.name || "")}" ${c.name ? "readonly" : ""} placeholder="dev"></label>
     <label class="field">${esc(t("apiServer"))}<input name="apiServer" value="${esc(c.apiServer || "")}"></label>
-    <label class="field span-2">${esc(t("kubeconfig"))}<input name="kubeconfigPath" value="${esc(c.kubeconfigPath || "")}" placeholder="/var/run/roundjob/kubeconfig"></label>
+    <label class="field span-2">${esc(t("kubeconfig"))}<input name="kubeconfigPath" value="" placeholder="${esc(c.kubeconfigConfigured ? t("kubeconfigKeep") : "/var/run/roundjob/kubeconfig")}"></label>
     <label class="field span-2">${esc(t("allowlist"))}<input name="namespaceAllowlist" value="${esc(c.namespaceAllowlist || "")}" placeholder="default,jobs"></label>
     <label class="field span-2"><span><input name="inCluster" type="checkbox" ${c.inCluster ? "checked" : ""}> ${esc(t("inCluster"))}</span></label>
     <div class="span-2 help">${esc(t("allowHelp"))}</div>

@@ -1,6 +1,6 @@
 # Kubernetes CronJob 验收
 
-这条测试把 RoundJob 的 `/k8s/cronjobs` 打到一个本机 kind 集群上。客户端是 `cronjob.RealFactory`，和 `cmd/scheduler` 用的是同一个。fake client 单测仍然留在 `go test ./...` 里，不代替这次验收。
+这条测试把 RoundJob 的 `/k8s/cronjobs` 打到一个本机 kind 集群上。客户端是 `cronjob.RealFactory(policy)`，和 `cmd/scheduler` 用的是同一个加载逻辑：kubeconfig 必须在允许目录内，并且不会用请求里的 `apiServer` 改写文件中的地址。进程白名单在测试里是 `*`，单条连接的白名单仍然是测试命名空间。fake client 单测仍然留在 `go test ./...` 里，不代替这次验收。
 
 RoundJob 不创建、也不删除 CronJob 对象。验收覆盖代码实际提供的操作：
 

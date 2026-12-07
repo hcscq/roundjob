@@ -96,10 +96,16 @@ spec:
               value: {{ .Values.config.k8sEnabled | quote }}
             - name: ROUNDJOB_K8S_NAMESPACE_ALLOWLIST
               value: {{ .Values.config.k8sNamespaceAllowlist | quote }}
+            - name: ROUNDJOB_K8S_KUBECONFIG_DIR
+              value: {{ .Values.config.k8sKubeconfigDir | quote }}
             - name: ROUNDJOB_K8S_IN_CLUSTER
               value: {{ .Values.config.k8sInCluster | quote }}
             - name: ROUNDJOB_K8S_DEFAULT_CLUSTER
               value: {{ .Values.config.k8sDefaultCluster | quote }}
+            - name: ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST
+              value: {{ .Values.config.executorAddressAllowlist | quote }}
+            - name: ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK
+              value: {{ .Values.config.executorAllowLoopback | quote }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/roundjob/roundjob/internal/cronexpr"
 	"github.com/roundjob/roundjob/internal/job"
@@ -485,9 +486,18 @@ func (s *Scheduler) observe(result string, started time.Time, timed bool) {
 	}
 }
 
+// clip shortens s to at most n bytes without splitting a UTF-8 sequence.
+// PostgreSQL TEXT rejects invalid UTF-8, which would fail the log write and
+// make an executor retry the callback forever.
 func clip(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.ValidString(s[:n]) {
+		n--
 	}
 	return s[:n]
 }

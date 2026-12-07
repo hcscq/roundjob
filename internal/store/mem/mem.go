@@ -169,7 +169,7 @@ func (s *Store) CreateJob(_ context.Context, j store.Job) (store.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.apps[j.AppName]; !ok {
-		return store.Job{}, store.ErrNotFound
+		return store.Job{}, store.ErrInvalidReference
 	}
 	s.nextJob++
 	now := time.Now()
@@ -187,7 +187,7 @@ func (s *Store) UpdateJob(_ context.Context, j store.Job) (store.Job, error) {
 		return store.Job{}, store.ErrNotFound
 	}
 	if _, ok := s.apps[j.AppName]; !ok {
-		return store.Job{}, store.ErrNotFound
+		return store.Job{}, store.ErrInvalidReference
 	}
 	j.CreatedAt = cur.CreatedAt
 	j.UpdatedAt = time.Now()
@@ -460,16 +460,22 @@ func (s *Store) ListClusters(context.Context) ([]store.Cluster, error) {
 	return out, nil
 }
 
-func (s *Store) UpsertClusterByName(ctx context.Context, c store.Cluster) (store.Cluster, error) {
-	cur, err := s.GetClusterByName(ctx, c.Name)
-	if err != nil {
-		if err == store.ErrNotFound {
-			return s.CreateCluster(ctx, c)
-		}
-		return store.Cluster{}, err
+// UpsertClusterByName inserts under one lock when name is absent.
+// An existing row is returned as stored. Restarting a replica must not
+// overwrite a console-edited allow-list or kubeconfig path.
+func (s *Store) UpsertClusterByName(_ context.Context, c store.Cluster) (store.Cluster, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.clusterName[c.Name]; ok {
+		return s.clusters[id], nil
 	}
-	c.ID = cur.ID
-	return s.UpdateCluster(ctx, c)
+	s.nextCluster++
+	now := time.Now()
+	c.ID = s.nextCluster
+	c.CreatedAt, c.UpdatedAt = now, now
+	s.clusters[c.ID] = c
+	s.clusterName[c.Name] = c.ID
+	return c, nil
 }
 
 func pageSlice(all []store.Job, page, pageSize int) []store.Job {
