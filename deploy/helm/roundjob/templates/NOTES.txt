@@ -1,0 +1,12 @@
+RoundJob {{ .Chart.AppVersion }} is starting with {{ .Values.replicaCount }} replica(s).
+
+The console and the XXL-JOB admin protocol share this Service:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "roundjob.fullname" . }} 8080:{{ .Values.service.port }}
+
+Open http://127.0.0.1:8080/ . OpenAPI: http://127.0.0.1:8080/openapi.json
+
+Production refuses to boot when ROUNDJOB_ACCESS_TOKEN is empty unless
+allowEmptyAccessToken is explicitly true. Put the token, session secret,
+database URL, and admin password in the Secret (values secret.*).
+Kubernetes credentials stay in a kubeconfig file or the ServiceAccount,
+not in Postgres.

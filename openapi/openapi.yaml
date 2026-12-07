@@ -1,0 +1,318 @@
+openapi: 3.0.3
+info:
+  title: RoundJob
+  version: 0.1.0
+  description: |
+    Stateless XXL-JOB compatible scheduler admin with app-level round-robin
+    and a separate Kubernetes CronJob control plane.
+    Executor protocol field `logDateTim` is the historical spelling used by callbacks and `/log`.
+    Trigger requests use `logDateTime`. The default executor trigger path is `/run`;
+    confirm `/run` versus `/trigger` against the target xxl-job-core version.
+  license:
+    name: Apache-2.0
+servers:
+  - url: /
+tags:
+  - name: console
+  - name: xxl
+  - name: k8s
+paths:
+  /healthz:
+    get:
+      summary: Liveness
+      responses:
+        "200":
+          description: process is up
+  /readyz:
+    get:
+      summary: Readiness (Postgres and Redis)
+      responses:
+        "200":
+          description: dependencies are reachable
+        "503":
+          description: dependency down
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      responses:
+        "200":
+          description: text exposition
+  /openapi.json:
+    get:
+      summary: This document as JSON
+      responses:
+        "200":
+          description: OpenAPI JSON
+  /api/login:
+    post:
+      tags: [console]
+      summary: Create a console session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string}
+      responses:
+        "200":
+          description: bearer token
+        "401":
+          description: rejected
+  /api/jobs:
+    get:
+      tags: [console]
+      summary: List executor jobs
+      security: [{bearer: []}]
+      parameters:
+        - in: query
+          name: app
+          schema: {type: string}
+        - in: query
+          name: page
+          schema: {type: integer}
+        - in: query
+          name: pageSize
+          schema: {type: integer}
+      responses:
+        "200":
+          description: page of jobs
+    post:
+      tags: [console]
+      summary: Create an executor job
+      security: [{bearer: []}]
+      responses:
+        "201":
+          description: created
+  /api/jobs/{id}/trigger:
+    post:
+      tags: [console]
+      summary: Manual trigger
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer}
+      responses:
+        "200":
+          description: scheduling log
+        "409":
+          description: fire slot already taken
+  /api/logs:
+    get:
+      tags: [console]
+      summary: Scheduling logs
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: page of logs
+  /xxl-job-admin/api/registry:
+    post:
+      tags: [xxl]
+      summary: Executor registry heartbeat
+      description: Refreshes Redis key registry:inst:{app}:{addr} and the app set registry:{app}.
+      parameters:
+        - in: header
+          name: XXL-JOB-ACCESS-TOKEN
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegistryParam"
+      responses:
+        "200":
+          description: ReturnT envelope (business code is in the body)
+  /xxl-job-admin/api/registryRemove:
+    post:
+      tags: [xxl]
+      summary: Remove one executor address
+      parameters:
+        - in: header
+          name: XXL-JOB-ACCESS-TOKEN
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegistryParam"
+      responses:
+        "200":
+          description: ReturnT
+  /xxl-job-admin/api/callback:
+    post:
+      tags: [xxl]
+      summary: Job handle callback
+      description: The array element uses logDateTim (historical spelling, no second e).
+      parameters:
+        - in: header
+          name: XXL-JOB-ACCESS-TOKEN
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/HandleCallback"
+      responses:
+        "200":
+          description: ReturnT
+  /k8s/clusters:
+    get:
+      tags: [k8s]
+      summary: List Kubernetes connection references
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: clusters (no credentials)
+    post:
+      tags: [k8s]
+      summary: Create a connection reference
+      description: Token, kubeconfig contents, and certificates are rejected.
+      security: [{bearer: []}]
+      responses:
+        "201":
+          description: created
+        "400":
+          description: secret material or invalid name
+  /k8s/cronjobs:
+    get:
+      tags: [k8s]
+      summary: List CronJobs in the namespace allow-list
+      security: [{bearer: []}]
+      parameters:
+        - in: query
+          name: cluster
+          required: true
+          schema: {type: string}
+        - in: query
+          name: namespace
+          schema: {type: string}
+      responses:
+        "200":
+          description: CronJob views
+  /k8s/cronjobs/{cluster}/{namespace}/{name}:
+    get:
+      tags: [k8s]
+      summary: Get one CronJob
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/cronName"
+      responses:
+        "200":
+          description: CronJob
+    put:
+      tags: [k8s]
+      summary: Edit schedule, suspend, concurrency, or history limits
+      description: Schedule is Kubernetes 5-field cron, not Quartz.
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/cronName"
+      responses:
+        "200":
+          description: updated
+  /k8s/cronjobs/{cluster}/{namespace}/{name}/suspend:
+    post:
+      tags: [k8s]
+      summary: Suspend a CronJob
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/cronName"
+      responses:
+        "200":
+          description: suspended
+  /k8s/cronjobs/{cluster}/{namespace}/{name}/resume:
+    post:
+      tags: [k8s]
+      summary: Resume a CronJob
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/cronName"
+      responses:
+        "200":
+          description: resumed
+  /k8s/cronjobs/{cluster}/{namespace}/{name}/trigger:
+    post:
+      tags: [k8s]
+      summary: Create a Job from the CronJob template
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/cluster"
+        - $ref: "#/components/parameters/namespace"
+        - $ref: "#/components/parameters/cronName"
+      responses:
+        "201":
+          description: Job created
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  parameters:
+    cluster:
+      in: path
+      name: cluster
+      required: true
+      schema: {type: string}
+    namespace:
+      in: path
+      name: namespace
+      required: true
+      schema: {type: string}
+    cronName:
+      in: path
+      name: name
+      required: true
+      schema: {type: string}
+  schemas:
+    RegistryParam:
+      type: object
+      properties:
+        registryGroup: {type: string, example: EXECUTOR}
+        registryKey: {type: string, description: AppName}
+        registryValue: {type: string, description: Absolute http(s) executor address}
+    HandleCallback:
+      type: object
+      properties:
+        logId: {type: integer, format: int64}
+        logDateTim: {type: integer, format: int64, description: Historical field name}
+        handleCode: {type: integer}
+        handleMsg: {type: string}
+    TriggerParam:
+      type: object
+      description: Posted to the executor trigger path (default /run).
+      properties:
+        jobId: {type: integer}
+        executorHandler: {type: string}
+        executorParams: {type: string}
+        executorBlockStrategy: {type: string}
+        executorTimeout: {type: integer}
+        logId: {type: integer, format: int64}
+        logDateTime: {type: integer, format: int64}
+        glueType: {type: string}
+        glueSource: {type: string}
+        glueUpdatetime: {type: integer, format: int64}
+        broadcastIndex: {type: integer}
+        broadcastTotal: {type: integer}
+    ReturnT:
+      type: object
+      properties:
+        code: {type: integer, description: "200 success, 500 failure"}
+        msg: {type: string, nullable: true}
+        content: {}

@@ -1,0 +1,137 @@
+name: roundjob
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: roundjob
+      POSTGRES_PASSWORD: roundjob
+      POSTGRES_DB: roundjob
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roundjob -d roundjob"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    ports:
+      - "6379:6379"
+
+  scheduler-1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment: &sched_env
+      ROUNDJOB_ENV: development
+      ROUNDJOB_HTTP_ADDR: ":8080"
+      ROUNDJOB_DATABASE_URL: postgres://roundjob:roundjob@postgres:5432/roundjob?sslmode=disable
+      ROUNDJOB_REDIS_ADDR: redis:6379
+      ROUNDJOB_ACCESS_TOKEN: roundjob-dev-token
+      ROUNDJOB_SESSION_SECRET: roundjob-dev-session-secret
+      ROUNDJOB_ADMIN_USER: admin
+      ROUNDJOB_ADMIN_PASSWORD: admin
+      ROUNDJOB_REGISTRY_TTL: 90s
+      ROUNDJOB_TRIGGER_LOCK_TTL: 60s
+      ROUNDJOB_TIMEZONE: Asia/Shanghai
+      ROUNDJOB_LOG_LEVEL: info
+      ROUNDJOB_K8S_ENABLED: "true"
+      ROUNDJOB_K8S_NAMESPACE_ALLOWLIST: "*"
+      ROUNDJOB_INSTANCE_ID: scheduler-1
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/roundjob", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  scheduler-2:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      ROUNDJOB_ENV: development
+      ROUNDJOB_HTTP_ADDR: ":8080"
+      ROUNDJOB_DATABASE_URL: postgres://roundjob:roundjob@postgres:5432/roundjob?sslmode=disable
+      ROUNDJOB_REDIS_ADDR: redis:6379
+      ROUNDJOB_ACCESS_TOKEN: roundjob-dev-token
+      ROUNDJOB_SESSION_SECRET: roundjob-dev-session-secret
+      ROUNDJOB_ADMIN_USER: admin
+      ROUNDJOB_ADMIN_PASSWORD: admin
+      ROUNDJOB_REGISTRY_TTL: 90s
+      ROUNDJOB_TRIGGER_LOCK_TTL: 60s
+      ROUNDJOB_TIMEZONE: Asia/Shanghai
+      ROUNDJOB_LOG_LEVEL: info
+      ROUNDJOB_K8S_ENABLED: "true"
+      ROUNDJOB_K8S_NAMESPACE_ALLOWLIST: "*"
+      ROUNDJOB_INSTANCE_ID: scheduler-2
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/roundjob", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 15s
+
+  stub-a:
+    profiles: ["demo"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    entrypoint: ["/usr/local/bin/stub-executor"]
+    environment:
+      STUB_ADMIN: http://scheduler-1:8080/xxl-job-admin
+      STUB_APP: sample-executor
+      STUB_LISTEN: ":9999"
+      STUB_ADVERTISE: http://stub-a:9999/
+      STUB_TOKEN: roundjob-dev-token
+      STUB_INTERVAL: 20s
+    depends_on:
+      scheduler-1:
+        condition: service_healthy
+
+  stub-b:
+    profiles: ["demo"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    entrypoint: ["/usr/local/bin/stub-executor"]
+    environment:
+      STUB_ADMIN: http://scheduler-1:8080/xxl-job-admin
+      STUB_APP: sample-executor
+      STUB_LISTEN: ":9999"
+      STUB_ADVERTISE: http://stub-b:9999/
+      STUB_TOKEN: roundjob-dev-token
+      STUB_INTERVAL: 20s
+    depends_on:
+      scheduler-1:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:

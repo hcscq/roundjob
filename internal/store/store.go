@@ -1,0 +1,155 @@
+// Package store is the authoritative persistence contract.
+// PostgreSQL is the production implementation. An in-memory implementation
+// exists so scheduler and API tests can run without a database.
+package store
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+var (
+	ErrNotFound = errors.New("not found")
+	ErrConflict = errors.New("conflict")
+	ErrInUse    = errors.New("in use")
+)
+
+// User is an operator account. PasswordHash is never serialized to the console.
+type User struct {
+	ID           int64     `json:"id"`
+	Username     string    `json:"username"`
+	PasswordHash string    `json:"-"`
+	Role         string    `json:"role"`
+	CreatedAt    time.Time `json:"createdAt"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
+// App is an executor group keyed by the XXL-JOB AppName.
+// AddressType 0 discovers instances from the Redis registry.
+// AddressType 1 uses AddressList (comma-separated), which does not expire.
+type App struct {
+	ID          int64     `json:"id"`
+	AppName     string    `json:"appName"`
+	Title       string    `json:"title"`
+	AddressType int       `json:"addressType"`
+	AddressList string    `json:"addressList"`
+	SortOrder   int       `json:"sortOrder"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// Job is one scheduled task. Cron is a Quartz expression with seconds.
+type Job struct {
+	ID              int64     `json:"id"`
+	AppName         string    `json:"appName"`
+	JobDesc         string    `json:"jobDesc"`
+	Cron            string    `json:"cron"`
+	RouteStrategy   string    `json:"routeStrategy"`
+	BlockStrategy   string    `json:"blockStrategy"`
+	ExecutorHandler string    `json:"executorHandler"`
+	ExecutorParam   string    `json:"executorParam"`
+	ExecutorTimeout int       `json:"executorTimeout"`
+	FailRetryCount  int       `json:"failRetryCount"`
+	GlueType        string    `json:"glueType"`
+	MisfireStrategy string    `json:"misfireStrategy"`
+	Enabled         bool      `json:"enabled"`
+	Author          string    `json:"author"`
+	AlarmEmail      string    `json:"alarmEmail"`
+	CreatedAt       time.Time `json:"createdAt"`
+	UpdatedAt       time.Time `json:"updatedAt"`
+}
+
+// JobLog is one trigger attempt. (JobID, TriggerTimeMs) is unique.
+type JobLog struct {
+	ID              int64      `json:"id"`
+	JobID           int64      `json:"jobId"`
+	AppName         string     `json:"appName"`
+	ExecutorAddress string     `json:"executorAddress"`
+	ExecutorHandler string     `json:"executorHandler"`
+	ExecutorParam   string     `json:"executorParam"`
+	ExecutorTimeout int        `json:"executorTimeout"`
+	TriggerTime     time.Time  `json:"triggerTime"`
+	TriggerTimeMs   int64      `json:"triggerTimeMs"`
+	TriggerCode     int        `json:"triggerCode"`
+	TriggerMsg      string     `json:"triggerMsg"`
+	HandleTime      *time.Time `json:"handleTime,omitempty"`
+	HandleCode      int        `json:"handleCode"`
+	HandleMsg       string     `json:"handleMsg"`
+	RouteStrategy   string     `json:"routeStrategy"`
+	Attempt         int        `json:"attempt"`
+	CreatedAt       time.Time  `json:"createdAt"`
+}
+
+// LogFilter pages scheduling logs.
+type LogFilter struct {
+	JobID       int64
+	AppName     string
+	TriggerCode *int
+	HandleCode  *int
+	Page        int
+	PageSize    int
+}
+
+// Cluster is a Kubernetes connection reference.
+// KubeconfigPath is a filesystem path. Tokens and certificate data are not columns.
+type Cluster struct {
+	ID                 int64     `json:"id"`
+	Name               string    `json:"name"`
+	APIServer          string    `json:"apiServer"`
+	KubeconfigPath     string    `json:"kubeconfigPath"`
+	InCluster          bool      `json:"inCluster"`
+	NamespaceAllowlist string    `json:"namespaceAllowlist"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
+}
+
+// Stats is the console summary for one scheduler process plus shared rows.
+type Stats struct {
+	Apps        int `json:"apps"`
+	Jobs        int `json:"jobs"`
+	EnabledJobs int `json:"enabledJobs"`
+	Triggers24h int `json:"triggers24h"`
+	Failures24h int `json:"failures24h"`
+}
+
+// Repository is implemented by PostgreSQL and the in-memory test store.
+type Repository interface {
+	Migrate(ctx context.Context) error
+	Ping(ctx context.Context) error
+
+	CountUsers(ctx context.Context) (int, error)
+	CreateUser(ctx context.Context, username, passwordHash, role string) error
+	GetUser(ctx context.Context, username string) (User, error)
+	HasPermission(ctx context.Context, role, permission string) (bool, error)
+
+	CreateApp(ctx context.Context, a App) (App, error)
+	UpdateApp(ctx context.Context, a App) (App, error)
+	DeleteApp(ctx context.Context, name string) error
+	GetApp(ctx context.Context, name string) (App, error)
+	ListApps(ctx context.Context) ([]App, error)
+
+	CreateJob(ctx context.Context, j Job) (Job, error)
+	UpdateJob(ctx context.Context, j Job) (Job, error)
+	DeleteJob(ctx context.Context, id int64) error
+	GetJob(ctx context.Context, id int64) (Job, error)
+	ListJobs(ctx context.Context, appName string, page, pageSize int) ([]Job, int, error)
+	ListEnabledJobs(ctx context.Context) ([]Job, error)
+	SetJobEnabled(ctx context.Context, id int64, enabled bool) error
+
+	InsertLog(ctx context.Context, l JobLog) (JobLog, error)
+	UpdateTriggerResult(ctx context.Context, id int64, address string, code int, msg string) error
+	UpdateHandleResult(ctx context.Context, id int64, code int, msg string, when time.Time) error
+	GetLog(ctx context.Context, id int64) (JobLog, error)
+	ListLogs(ctx context.Context, f LogFilter) ([]JobLog, int, error)
+	MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (handleTimeouts, staleTriggers int, err error)
+	Stats(ctx context.Context, since time.Time) (Stats, error)
+
+	CreateCluster(ctx context.Context, c Cluster) (Cluster, error)
+	UpdateCluster(ctx context.Context, c Cluster) (Cluster, error)
+	DeleteCluster(ctx context.Context, id int64) error
+	GetCluster(ctx context.Context, id int64) (Cluster, error)
+	GetClusterByName(ctx context.Context, name string) (Cluster, error)
+	ListClusters(ctx context.Context) ([]Cluster, error)
+	UpsertClusterByName(ctx context.Context, c Cluster) (Cluster, error)
+}

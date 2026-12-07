@@ -1,0 +1,12 @@
+/bin/
+/dist/
+/data/
+*.exe
+*.out
+*.test
+.env
+.idea/
+.vscode/
+.DS_Store
+coverage.txt
+vendor/

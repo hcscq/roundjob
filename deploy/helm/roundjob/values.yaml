@@ -1,0 +1,57 @@
+replicaCount: 2
+
+image:
+  repository: roundjob
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+podAntiAffinity: true
+
+serviceAccount:
+  create: true
+  name: ""
+
+# Non-secret settings. Every replica must share the same database, Redis, token, and session secret.
+config:
+  env: production
+  httpAddr: ":8080"
+  redisAddr: "redis:6379"
+  redisDB: "0"
+  xxlPrefix: /xxl-job-admin
+  triggerPath: /run
+  registryTTL: 90s
+  triggerLockTTL: 60s
+  timezone: UTC
+  logLevel: info
+  k8sEnabled: "true"
+  k8sNamespaceAllowlist: "default"
+  k8sInCluster: "true"
+  k8sDefaultCluster: default
+  adminUser: admin
+  allowEmptyAccessToken: "false"
+
+# Required in production. Do not commit real values.
+# accessToken empty + allowEmptyAccessToken false makes the process refuse to start.
+secret:
+  databaseUrl: ""
+  redisPassword: ""
+  accessToken: ""
+  sessionSecret: ""
+  adminPassword: ""
+
+resources: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "8080"
+  prometheus.io/path: "/metrics"
+
+extraEnv: []

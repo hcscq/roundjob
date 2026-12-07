@@ -1,0 +1,132 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "roundjob.fullname" . }}
+  labels:
+    {{- include "roundjob.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "roundjob.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "roundjob.selectorLabels" . | nindent 8 }}
+      annotations:
+        {{- toYaml .Values.podAnnotations | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "roundjob.serviceAccountName" . }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+      {{- if .Values.podAntiAffinity }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "roundjob.selectorLabels" . | nindent 20 }}
+      {{- else if .Values.affinity }}
+      affinity:
+        {{- toYaml .Values.affinity | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: roundjob
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ROUNDJOB_ENV
+              value: {{ .Values.config.env | quote }}
+            - name: ROUNDJOB_HTTP_ADDR
+              value: {{ .Values.config.httpAddr | quote }}
+            - name: ROUNDJOB_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: databaseUrl
+            - name: ROUNDJOB_REDIS_ADDR
+              value: {{ .Values.config.redisAddr | quote }}
+            - name: ROUNDJOB_REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: redisPassword
+            - name: ROUNDJOB_REDIS_DB
+              value: {{ .Values.config.redisDB | quote }}
+            - name: ROUNDJOB_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: accessToken
+            - name: ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN
+              value: {{ .Values.config.allowEmptyAccessToken | quote }}
+            - name: ROUNDJOB_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: sessionSecret
+            - name: ROUNDJOB_ADMIN_USER
+              value: {{ .Values.config.adminUser | quote }}
+            - name: ROUNDJOB_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: adminPassword
+            - name: ROUNDJOB_XXL_PREFIX
+              value: {{ .Values.config.xxlPrefix | quote }}
+            - name: ROUNDJOB_EXECUTOR_TRIGGER_PATH
+              value: {{ .Values.config.triggerPath | quote }}
+            - name: ROUNDJOB_REGISTRY_TTL
+              value: {{ .Values.config.registryTTL | quote }}
+            - name: ROUNDJOB_TRIGGER_LOCK_TTL
+              value: {{ .Values.config.triggerLockTTL | quote }}
+            - name: ROUNDJOB_TIMEZONE
+              value: {{ .Values.config.timezone | quote }}
+            - name: ROUNDJOB_LOG_LEVEL
+              value: {{ .Values.config.logLevel | quote }}
+            - name: ROUNDJOB_K8S_ENABLED
+              value: {{ .Values.config.k8sEnabled | quote }}
+            - name: ROUNDJOB_K8S_NAMESPACE_ALLOWLIST
+              value: {{ .Values.config.k8sNamespaceAllowlist | quote }}
+            - name: ROUNDJOB_K8S_IN_CLUSTER
+              value: {{ .Values.config.k8sInCluster | quote }}
+            - name: ROUNDJOB_K8S_DEFAULT_CLUSTER
+              value: {{ .Values.config.k8sDefaultCluster | quote }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

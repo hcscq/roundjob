@@ -1,0 +1,212 @@
+// Package config loads RoundJob from the environment.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const devSessionSecret = "dev-only-session-secret-change-me"
+
+// Config is the process configuration. Every replica of a cluster must share
+// the database, Redis, access token, and session secret.
+type Config struct {
+	Env                   string
+	HTTPAddr              string
+	DatabaseURL           string
+	RedisAddr             string
+	RedisPassword         string
+	RedisDB               int
+	AccessToken           string
+	AllowEmptyAccessToken bool
+	AdminUser             string
+	AdminPassword         string
+	SessionSecret         string
+	SessionTTL            time.Duration
+	RegistryTTL           time.Duration
+	TriggerLockTTL        time.Duration
+	XXLPrefix             string
+	TriggerPath           string
+	ExecutorHTTPTimeout   time.Duration
+	Timezone              string
+	LogLevel              string
+	K8sEnabled            bool
+	K8sKubeconfig         string
+	K8sInCluster          bool
+	K8sDefaultCluster     string
+	K8sNamespaceAllowlist string
+	InstanceID            string
+}
+
+// Load reads ROUNDJOB_* variables. Missing optional values receive development defaults.
+func Load() Config {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "roundjob"
+	}
+	c := Config{
+		Env:                   getenv("ROUNDJOB_ENV", "development"),
+		HTTPAddr:              getenv("ROUNDJOB_HTTP_ADDR", ":8080"),
+		DatabaseURL:           os.Getenv("ROUNDJOB_DATABASE_URL"),
+		RedisAddr:             os.Getenv("ROUNDJOB_REDIS_ADDR"),
+		RedisPassword:         os.Getenv("ROUNDJOB_REDIS_PASSWORD"),
+		RedisDB:               getenvInt("ROUNDJOB_REDIS_DB", 0),
+		AccessToken:           os.Getenv("ROUNDJOB_ACCESS_TOKEN"),
+		AllowEmptyAccessToken: getenvBool("ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN", false),
+		AdminUser:             getenv("ROUNDJOB_ADMIN_USER", "admin"),
+		AdminPassword:         os.Getenv("ROUNDJOB_ADMIN_PASSWORD"),
+		SessionSecret:         os.Getenv("ROUNDJOB_SESSION_SECRET"),
+		SessionTTL:            getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour),
+		RegistryTTL:           getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second),
+		TriggerLockTTL:        getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second),
+		XXLPrefix:             getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
+		TriggerPath:           getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
+		ExecutorHTTPTimeout:   getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second),
+		Timezone:              getenv("ROUNDJOB_TIMEZONE", "Local"),
+		LogLevel:              getenv("ROUNDJOB_LOG_LEVEL", "info"),
+		K8sEnabled:            getenvBool("ROUNDJOB_K8S_ENABLED", true),
+		K8sKubeconfig:         os.Getenv("ROUNDJOB_K8S_KUBECONFIG"),
+		K8sInCluster:          getenvBool("ROUNDJOB_K8S_IN_CLUSTER", false),
+		K8sDefaultCluster:     getenv("ROUNDJOB_K8S_DEFAULT_CLUSTER", "default"),
+		K8sNamespaceAllowlist: os.Getenv("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST"),
+		InstanceID:            getenv("ROUNDJOB_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
+	}
+	c.XXLPrefix = normalizePrefix(c.XXLPrefix)
+	c.TriggerPath = normalizePath(c.TriggerPath)
+	c.Env = strings.ToLower(strings.TrimSpace(c.Env))
+	return c
+}
+
+// IsProduction reports whether dangerous defaults must be refused.
+func (c Config) IsProduction() bool {
+	return c.Env == "production" || c.Env == "prod"
+}
+
+// Validate rejects a production process that would speak the executor
+// protocol without an access token, or that would mint unauthenticated sessions.
+func (c Config) Validate() error {
+	if c.DatabaseURL == "" {
+		return fmt.Errorf("ROUNDJOB_DATABASE_URL is required")
+	}
+	if c.RedisAddr == "" {
+		return fmt.Errorf("ROUNDJOB_REDIS_ADDR is required")
+	}
+	if c.RegistryTTL < time.Second {
+		return fmt.Errorf("ROUNDJOB_REGISTRY_TTL must be at least 1s")
+	}
+	if c.TriggerLockTTL < time.Second {
+		return fmt.Errorf("ROUNDJOB_TRIGGER_LOCK_TTL must be at least 1s")
+	}
+	if c.ExecutorHTTPTimeout <= 0 {
+		return fmt.Errorf("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT must be positive")
+	}
+	if c.XXLPrefix == "/api" || c.XXLPrefix == "/k8s" || strings.HasPrefix(c.XXLPrefix, "/api/") || strings.HasPrefix(c.XXLPrefix, "/k8s/") {
+		return fmt.Errorf("ROUNDJOB_XXL_PREFIX %q collides with the console API", c.XXLPrefix)
+	}
+	if _, err := c.Location(); err != nil {
+		return err
+	}
+	if c.IsProduction() {
+		if strings.TrimSpace(c.AccessToken) == "" && !c.AllowEmptyAccessToken {
+			return fmt.Errorf("ROUNDJOB_ACCESS_TOKEN is empty; set a token or explicitly set ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true to acknowledge open executor traffic")
+		}
+		if len(c.SessionSecret) < 16 || c.SessionSecret == devSessionSecret {
+			return fmt.Errorf("ROUNDJOB_SESSION_SECRET must be at least 16 characters in production")
+		}
+	}
+	return nil
+}
+
+// EffectiveSessionSecret returns the configured secret, or a logged development
+// fallback. Production must set the secret; Validate enforces that.
+func (c Config) EffectiveSessionSecret() (string, bool) {
+	if c.SessionSecret != "" {
+		return c.SessionSecret, false
+	}
+	return devSessionSecret, true
+}
+
+// Location resolves ROUNDJOB_TIMEZONE. "Local" uses the process local zone.
+func (c Config) Location() (*time.Location, error) {
+	name := c.Timezone
+	if name == "" || strings.EqualFold(name, "local") {
+		return time.Local, nil
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		return nil, fmt.Errorf("ROUNDJOB_TIMEZONE %q: %w", name, err)
+	}
+	return loc, nil
+}
+
+func normalizePrefix(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		p = "/xxl-job-admin"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return strings.TrimRight(p, "/")
+}
+
+func normalizePath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		p = "/run"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	return p
+}
+
+func getenv(key, fallback string) string {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	return v
+}
+
+func getenvInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return fallback
+	}
+	return n
+}
+
+func getenvBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	switch strings.ToLower(v) {
+	case "1", "t", "true", "y", "yes", "on":
+		return true
+	case "0", "f", "false", "n", "no", "off":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func getenvDuration(key string, fallback time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return fallback
+	}
+	return d
+}

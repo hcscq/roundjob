@@ -1,0 +1,875 @@
+"use strict";
+
+const I18N = {
+  zh: {
+    brandSub: "调度控制台",
+    menuExec: "执行器任务",
+    menuK8s: "集群 CronJob",
+    dashboard: "概览",
+    apps: "执行器",
+    jobs: "任务",
+    logs: "调度日志",
+    clusters: "集群连接",
+    cronjobs: "CronJob",
+    logout: "退出",
+    lang: "English",
+    loginTitle: "登录 RoundJob",
+    loginHint: "执行器任务与集群 CronJob 是两套控制面，互不替代。",
+    username: "用户名",
+    password: "密码",
+    signIn: "登录",
+    enabledJobs: "启用任务",
+    online: "在线实例",
+    triggers: "24 小时触发",
+    failures: "24 小时失败",
+    localNote: "锁冲突与失败计数来自当前副本的 /metrics。集群视图请抓取每个副本。",
+    recent: "最近调度",
+    newApp: "新建执行器",
+    newJob: "新建任务",
+    newCluster: "新建连接",
+    refresh: "刷新",
+    save: "保存",
+    cancel: "取消",
+    edit: "编辑",
+    del: "删除",
+    enable: "启用",
+    disable: "停用",
+    trigger: "触发",
+    kill: "终止",
+    execLog: "执行日志",
+    appName: "AppName",
+    title: "名称",
+    addressType: "注册方式",
+    auto: "自动注册",
+    manual: "手动录入",
+    addressList: "地址列表",
+    sort: "排序",
+    onlineMachines: "在线机器",
+    emptyApps: "还没有执行器。先新建一个 AppName，再让执行器向 /xxl-job-admin/api/registry 注册。",
+    jobDesc: "任务描述",
+    cron: "Cron（Quartz，含秒）",
+    route: "路由策略",
+    block: "阻塞策略",
+    handler: "JobHandler",
+    param: "任务参数",
+    timeout: "超时（秒）",
+    retry: "失败重试",
+    author: "负责人",
+    alarm: "报警邮箱",
+    enabled: "启用",
+    cronHelp: "示例：0 0/1 * * * ? 。星期从 1=周日。限制星期时日字段用 ?，不要用 *。",
+    routeHelp: "APP_ROUND：同一 AppName 共用 Redis 游标 route:app:{app}:rr。JOB_ROUND：每个任务独立游标，第一次触发都会从排序后的第一台开始。FAILOVER：按地址排序做 /beat，不使用 idleBeat。BUSYOVER 未实现，它也不是跨任务负载均衡。",
+    blockHelp: "阻塞策略原样传给执行器，由执行器处理。",
+    nextFire: "接下来的触发",
+    emptyJobs: "这个执行器下还没有任务。",
+    time: "时间",
+    address: "地址",
+    triggerCode: "触发",
+    handleCode: "执行",
+    emptyLogs: "还没有调度日志。",
+    clusterHelp: "只保存 kubeconfig 文件路径或 in-cluster 标记。不要把 token、证书或 kubeconfig 内容贴进数据库。",
+    allowlist: "命名空间白名单",
+    allowHelp: "逗号分隔。* 表示全部命名空间。空名单会拒绝所有操作。",
+    kubeconfig: "kubeconfig 路径",
+    inCluster: "使用 in-cluster 服务账号",
+    apiServer: "API Server（可选）",
+    schedule: "Schedule（5 段）",
+    suspend: "暂停",
+    resume: "恢复",
+    concurrency: "并发策略",
+    k8sNote: "这里只管理 Kubernetes CronJob。触发会按模板创建一个 Job。真正的 cron 计算仍由 kube-controller 完成，不会并入执行器任务。",
+    emptyCron: "选择集群后加载 CronJob。若列表为空，确认白名单和 kubeconfig 路径。",
+    load: "加载",
+    namespace: "命名空间",
+    active: "活跃",
+    last: "上次调度",
+    filterApp: "按 AppName 过滤",
+    prev: "上一页",
+    next: "下一页",
+    ttl: "剩余 TTL",
+    staticAddr: "静态地址",
+    running: "执行中",
+    pending: "触发中",
+    success: "成功",
+    failed: "失败",
+    confirmDel: "确认删除？",
+    name: "名称",
+  },
+  en: {
+    brandSub: "scheduler console",
+    menuExec: "Executor jobs",
+    menuK8s: "Cluster CronJob",
+    dashboard: "Overview",
+    apps: "Executors",
+    jobs: "Jobs",
+    logs: "Dispatch logs",
+    clusters: "Connections",
+    cronjobs: "CronJobs",
+    logout: "Sign out",
+    lang: "中文",
+    loginTitle: "Sign in to RoundJob",
+    loginHint: "Executor jobs and cluster CronJobs are separate control planes.",
+    username: "Username",
+    password: "Password",
+    signIn: "Sign in",
+    enabledJobs: "Enabled jobs",
+    online: "Live instances",
+    triggers: "Triggers, 24h",
+    failures: "Failures, 24h",
+    localNote: "Lock conflicts and failure counters come from this replica's /metrics. Scrape every replica for the cluster view.",
+    recent: "Recent dispatches",
+    newApp: "New executor",
+    newJob: "New job",
+    newCluster: "New connection",
+    refresh: "Refresh",
+    save: "Save",
+    cancel: "Cancel",
+    edit: "Edit",
+    del: "Delete",
+    enable: "Enable",
+    disable: "Disable",
+    trigger: "Trigger",
+    kill: "Kill",
+    execLog: "Executor log",
+    appName: "AppName",
+    title: "Title",
+    addressType: "Registration",
+    auto: "Auto registry",
+    manual: "Manual addresses",
+    addressList: "Address list",
+    sort: "Sort",
+    onlineMachines: "Online machines",
+    emptyApps: "No executors yet. Create an AppName, then point an executor at /xxl-job-admin/api/registry.",
+    jobDesc: "Description",
+    cron: "Cron (Quartz, with seconds)",
+    route: "Route strategy",
+    block: "Block strategy",
+    handler: "JobHandler",
+    param: "Parameters",
+    timeout: "Timeout (seconds)",
+    retry: "Fail retries",
+    author: "Author",
+    alarm: "Alarm email",
+    enabled: "Enabled",
+    cronHelp: "Example: 0 0/1 * * * ?. Weekday 1=Sunday. Use ? in the day-of-month field when restricting weekdays.",
+    routeHelp: "APP_ROUND shares route:app:{app}:rr across every job in the app. JOB_ROUND keeps a private cursor, so each job's first fire starts at the first sorted address. FAILOVER heartbeats with /beat in address order. BUSYOVER is not implemented and is not cross-job balancing.",
+    blockHelp: "Block strategy is forwarded to the executor.",
+    nextFire: "Upcoming fires",
+    emptyJobs: "No jobs for this executor.",
+    time: "Time",
+    address: "Address",
+    triggerCode: "Trigger",
+    handleCode: "Handle",
+    emptyLogs: "No dispatch logs yet.",
+    clusterHelp: "Store a kubeconfig path or the in-cluster flag. Do not paste tokens, certificates, or kubeconfig contents.",
+    allowlist: "Namespace allow-list",
+    allowHelp: "Comma-separated. * allows every namespace. An empty list denies every call.",
+    kubeconfig: "kubeconfig path",
+    inCluster: "Use the in-cluster service account",
+    apiServer: "API server (optional)",
+    schedule: "Schedule (5 fields)",
+    suspend: "Suspend",
+    resume: "Resume",
+    concurrency: "Concurrency",
+    k8sNote: "This page only manages Kubernetes CronJobs. Trigger creates a Job from the template. kube-controller still owns the cron math. It is not merged with executor jobs.",
+    emptyCron: "Choose a cluster to load CronJobs. An empty list usually means the allow-list or kubeconfig path.",
+    load: "Load",
+    namespace: "Namespace",
+    active: "Active",
+    last: "Last schedule",
+    filterApp: "Filter by AppName",
+    prev: "Previous",
+    next: "Next",
+    ttl: "TTL left",
+    staticAddr: "static",
+    running: "running",
+    pending: "firing",
+    success: "success",
+    failed: "failed",
+    confirmDel: "Delete this record?",
+    name: "Name",
+  },
+};
+
+const state = {
+  lang: localStorage.getItem("roundjob.lang") || "zh",
+  token: localStorage.getItem("roundjob.token") || "",
+  me: null,
+  page: location.hash.replace("#/", "") || "dashboard",
+  toast: "",
+  modal: null,
+  detail: null,
+  jobPage: 1,
+  logPage: 1,
+  jobApp: "",
+  logApp: "",
+  cronCluster: "",
+  cronNamespace: "",
+  cache: {},
+};
+
+function t(key) {
+  return (I18N[state.lang] && I18N[state.lang][key]) || I18N.zh[key] || key;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function toast(msg) {
+  state.toast = msg;
+  const el = document.getElementById("toast");
+  if (el) el.textContent = msg;
+  else render();
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => {
+    state.toast = "";
+    const node = document.getElementById("toast");
+    if (node) node.remove();
+  }, 3200);
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+  if (state.token) headers.Authorization = "Bearer " + state.token;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch (e) { data = { error: text }; }
+  }
+  if (res.status === 401) {
+    state.token = "";
+    localStorage.removeItem("roundjob.token");
+    state.me = null;
+    render();
+    throw new Error(t("loginTitle"));
+  }
+  if (!res.ok) throw new Error((data && data.error) || res.statusText);
+  return data;
+}
+
+function go(page) {
+  state.page = page;
+  state.modal = null;
+  state.detail = null;
+  location.hash = "#/" + page;
+  render();
+}
+
+function pill(code, kind) {
+  if (kind === "handle" && code === 0) return `<span class="pill warn">${esc(t("running"))}</span>`;
+  if (kind === "trigger" && code === 0) return `<span class="pill warn">${esc(t("pending"))}</span>`;
+  if (code === 200) return `<span class="pill good">${esc(t("success"))} ${code}</span>`;
+  if (code >= 500) return `<span class="pill bad">${esc(t("failed"))} ${code}</span>`;
+  return `<span class="pill">${esc(code)}</span>`;
+}
+
+function layout(title, hint, body) {
+  const pages = [
+    ["dashboard", t("dashboard")],
+    ["apps", t("apps")],
+    ["jobs", t("jobs")],
+    ["logs", t("logs")],
+  ];
+  const k8s = [
+    ["clusters", t("clusters")],
+    ["cronjobs", t("cronjobs")],
+  ];
+  const item = (id, label) => `<button class="nav-btn ${state.page === id ? "active" : ""}" data-action="nav" data-page="${id}">${esc(label)}</button>`;
+  return `
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand"><strong>RoundJob</strong><span>${esc(t("brandSub"))}</span></div>
+        <div class="nav-label">「${esc(t("menuExec"))}」</div>
+        ${pages.map(([id, label]) => item(id, label)).join("")}
+        <div class="nav-label">「${esc(t("menuK8s"))}」</div>
+        ${k8s.map(([id, label]) => item(id, label)).join("")}
+        <div class="side-foot">
+          <div>${esc(state.me ? state.me.sub + " · " + state.me.role : "")}</div>
+          <div class="mono" id="instance-line"></div>
+          <button data-action="lang" type="button">${esc(t("lang"))}</button>
+          <button data-action="logout" type="button">${esc(t("logout"))}</button>
+        </div>
+      </aside>
+      <main class="main">
+        <div class="top"><div><h1>${esc(title)}</h1>${hint ? `<p>${esc(hint)}</p>` : ""}</div></div>
+        ${body}
+      </main>
+    </div>
+    ${state.toast ? `<div class="toast" id="toast">${esc(state.toast)}</div>` : ""}
+    ${state.modal ? modalHTML(state.modal) : ""}`;
+}
+
+function modalHTML(m) {
+  return `<div class="modal-back"><div class="modal"><h2>${esc(m.title)}</h2>${m.body}</div></div>`;
+}
+
+function loginView() {
+  return `<div class="login-wrap"><form class="login" data-form="login">
+    <h1>${esc(t("loginTitle"))}</h1>
+    <p>${esc(t("loginHint"))}</p>
+    <label class="field">${esc(t("username"))}<input name="username" autocomplete="username" required></label>
+    <label class="field" style="margin-top:10px">${esc(t("password"))}<input name="password" type="password" autocomplete="current-password" required></label>
+    <div class="row" style="margin-top:16px">
+      <button class="btn" type="submit">${esc(t("signIn"))}</button>
+      <button class="btn ghost" type="button" data-action="lang">${esc(t("lang"))}</button>
+    </div>
+  </form></div>`;
+}
+
+async function render() {
+  const app = document.getElementById("app");
+  if (!state.token) {
+    app.innerHTML = loginView();
+    return;
+  }
+  if (!state.me) {
+    try { state.me = await api("/api/me"); }
+    catch (e) { app.innerHTML = loginView(); return; }
+  }
+  const pages = {
+    dashboard: renderDashboard,
+    apps: renderApps,
+    jobs: renderJobs,
+    logs: renderLogs,
+    clusters: renderClusters,
+    cronjobs: renderCronJobs,
+  };
+  const fn = pages[state.page] || renderDashboard;
+  app.innerHTML = `<div class="main"><p>${esc(t("refresh"))}…</p></div>`;
+  try {
+    app.innerHTML = await fn();
+    const sys = state.cache.system || await api("/api/system");
+    state.cache.system = sys;
+    const line = document.getElementById("instance-line");
+    if (line) line.textContent = sys.instanceId + " · " + sys.version;
+  } catch (e) {
+    app.innerHTML = layout(t("dashboard"), "", `<div class="banner warn">${esc(e.message)}</div>`);
+  }
+}
+
+async function renderDashboard() {
+  const [stats, logs] = await Promise.all([
+    api("/api/stats"),
+    api("/api/logs?page=1&pageSize=8"),
+  ]);
+  const cards = [
+    [t("enabledJobs"), stats.enabledJobs],
+    [t("online"), stats.registryInstances],
+    [t("triggers"), stats.triggers24h],
+    [t("failures"), stats.failures24h + " / lock " + stats.lockConflicts],
+  ].map(([k, v]) => `<div class="card"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`).join("");
+  return layout(t("dashboard"), t("localNote"), `
+    <div class="cards">${cards}</div>
+    <h2>${esc(t("recent"))}</h2>
+    ${logTable(logs.items || [])}
+  `);
+}
+
+async function renderApps() {
+  const data = await api("/api/apps");
+  const items = data.items || [];
+  const blocks = [];
+  for (const a of items) {
+    let machines = [];
+    try { machines = (await api("/api/apps/" + encodeURIComponent(a.appName) + "/instances")).items || []; }
+    catch (e) { machines = []; }
+    const rows = machines.map((m) => `<tr><td class="mono">${esc(m.address)}</td><td>${m.static ? esc(t("staticAddr")) : esc(m.ttlSeconds + "s")}</td></tr>`).join("");
+    blocks.push(`<div class="panel" style="margin-bottom:12px">
+      <table><thead><tr><th>${esc(t("appName"))}</th><th>${esc(t("title"))}</th><th>${esc(t("addressType"))}</th><th></th></tr></thead>
+      <tbody><tr>
+        <td class="mono">${esc(a.appName)}</td>
+        <td>${esc(a.title)}</td>
+        <td>${a.addressType === 1 ? esc(t("manual")) : esc(t("auto"))}</td>
+        <td class="actions">
+          <button class="btn ghost small" data-action="edit-app" data-name="${esc(a.appName)}">${esc(t("edit"))}</button>
+          <button class="btn bad small" data-action="delete-app" data-name="${esc(a.appName)}">${esc(t("del"))}</button>
+        </td>
+      </tr></tbody></table>
+      <div style="padding:8px 12px"><strong>${esc(t("onlineMachines"))}</strong>
+        ${rows ? `<table><tbody>${rows}</tbody></table>` : `<div class="empty">—</div>`}
+      </div>
+    </div>`);
+  }
+  state.cache.apps = items;
+  return layout(t("apps"), "", `
+    <div class="toolbar">
+      <button class="btn" data-action="new-app">${esc(t("newApp"))}</button>
+      <button class="btn ghost" data-action="refresh">${esc(t("refresh"))}</button>
+    </div>
+    ${blocks.join("") || `<div class="panel"><div class="empty">${esc(t("emptyApps"))}</div></div>`}
+  `);
+}
+
+async function renderJobs() {
+  const apps = (await api("/api/apps")).items || [];
+  state.cache.apps = apps;
+  const q = state.jobApp ? "&app=" + encodeURIComponent(state.jobApp) : "";
+  const data = await api(`/api/jobs?page=${state.jobPage}&pageSize=20${q}`);
+  const rows = (data.items || []).map((j) => `<tr>
+    <td>${j.id}</td>
+    <td>${esc(j.jobDesc)}<div class="mono">${esc(j.executorHandler)}</div></td>
+    <td class="mono">${esc(j.appName)}</td>
+    <td class="mono">${esc(j.cron)}</td>
+    <td>${esc(j.routeStrategy)}</td>
+    <td>${j.enabled ? `<span class="pill good">${esc(t("enabled"))}</span>` : `<span class="pill">${esc(t("disable"))}</span>`}</td>
+    <td class="actions">
+      <button class="btn small" data-action="trigger-job" data-id="${j.id}">${esc(t("trigger"))}</button>
+      <button class="btn ghost small" data-action="${j.enabled ? "disable-job" : "enable-job"}" data-id="${j.id}">${esc(j.enabled ? t("disable") : t("enable"))}</button>
+      <button class="btn ghost small" data-action="edit-job" data-id="${j.id}">${esc(t("edit"))}</button>
+      <button class="btn bad small" data-action="delete-job" data-id="${j.id}">${esc(t("del"))}</button>
+    </td>
+  </tr>`).join("");
+  const options = [`<option value="">${esc(t("filterApp"))}</option>`].concat(apps.map((a) => `<option value="${esc(a.appName)}" ${a.appName === state.jobApp ? "selected" : ""}>${esc(a.appName)}</option>`)).join("");
+  return layout(t("jobs"), t("routeHelp"), `
+    <div class="toolbar">
+      <button class="btn" data-action="new-job">${esc(t("newJob"))}</button>
+      <select data-action="filter-job-app">${options}</select>
+      <button class="btn ghost" data-action="refresh">${esc(t("refresh"))}</button>
+    </div>
+    <div class="panel">
+      <table><thead><tr><th>ID</th><th>${esc(t("jobDesc"))}</th><th>App</th><th>Cron</th><th>${esc(t("route"))}</th><th></th><th></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="7" class="empty">${esc(t("emptyJobs"))}</td></tr>`}</tbody></table>
+      ${pager(data.page, data.pageSize, data.total, "job")}
+    </div>
+  `);
+}
+
+function logTable(items) {
+  const rows = (items || []).map((l) => `<tr>
+    <td class="mono">${esc(l.triggerTime || "")}</td>
+    <td>${l.jobId}<div>${esc(l.appName)}</div></td>
+    <td class="mono">${esc(l.executorHandler)}<div>${esc(l.executorAddress || "")}</div></td>
+    <td>${esc(l.routeStrategy)}</td>
+    <td>${pill(l.triggerCode, "trigger")}</td>
+    <td>${l.handleCode === 0 && l.triggerCode !== 200 ? `<span class="pill">—</span>` : pill(l.handleCode, "handle")}</td>
+    <td><button class="btn ghost small" data-action="open-log" data-id="${l.id}">${esc(t("execLog"))}</button></td>
+  </tr>`).join("");
+  return `<div class="panel"><table><thead><tr>
+    <th>${esc(t("time"))}</th><th>Job</th><th>${esc(t("handler"))}</th><th>${esc(t("route"))}</th><th>${esc(t("triggerCode"))}</th><th>${esc(t("handleCode"))}</th><th></th>
+  </tr></thead><tbody>${rows || `<tr><td colspan="7" class="empty">${esc(t("emptyLogs"))}</td></tr>`}</tbody></table></div>`;
+}
+
+async function renderLogs() {
+  const q = state.logApp ? "&app=" + encodeURIComponent(state.logApp) : "";
+  const data = await api(`/api/logs?page=${state.logPage}&pageSize=20${q}`);
+  let detail = "";
+  if (state.detail) {
+    detail = `<div class="panel" style="margin-top:12px;padding:12px">
+      <div class="row"><strong>log ${state.detail.id}</strong>
+        <button class="btn warn small" data-action="kill-log" data-id="${state.detail.id}">${esc(t("kill"))}</button>
+        <button class="btn ghost small" data-action="more-log" data-id="${state.detail.id}">${esc(t("execLog"))}</button>
+      </div>
+      <p class="help">${esc(t("triggerCode"))}</p>
+      <div class="pre">${esc(state.detail.triggerMsg || "")}</div>
+      <p class="help">${esc(t("handleCode"))} ${esc(state.detail.handleMsg || "")}</p>
+      ${state.detail.execLog ? `<div class="pre">${esc(state.detail.execLog)}</div>` : ""}
+    </div>`;
+  }
+  return layout(t("logs"), "", `
+    <div class="toolbar">
+      <input name="logApp" placeholder="${esc(t("filterApp"))}" value="${esc(state.logApp)}">
+      <button class="btn ghost" data-action="filter-logs">${esc(t("load"))}</button>
+      <button class="btn ghost" data-action="refresh">${esc(t("refresh"))}</button>
+    </div>
+    ${logTable(data.items)}
+    ${pager(data.page, data.pageSize, data.total, "log")}
+    ${detail}
+  `);
+}
+
+async function renderClusters() {
+  const data = await api("/k8s/clusters");
+  const rows = (data.items || []).map((c) => `<tr>
+    <td class="mono">${esc(c.name)}</td>
+    <td class="mono">${esc(c.kubeconfigPath || (c.inCluster ? "in-cluster" : ""))}</td>
+    <td>${esc(c.namespaceAllowlist || "")}</td>
+    <td class="actions">
+      <button class="btn ghost small" data-action="edit-cluster" data-name="${esc(c.name)}">${esc(t("edit"))}</button>
+      <button class="btn bad small" data-action="delete-cluster" data-name="${esc(c.name)}">${esc(t("del"))}</button>
+    </td>
+  </tr>`).join("");
+  state.cache.clusters = data.items || [];
+  return layout(t("clusters"), "", `
+    <div class="banner warn">${esc(t("clusterHelp"))}</div>
+    <div class="toolbar"><button class="btn" data-action="new-cluster">${esc(t("newCluster"))}</button></div>
+    <div class="panel"><table><thead><tr><th>${esc(t("title"))}</th><th>${esc(t("kubeconfig"))}</th><th>${esc(t("allowlist"))}</th><th></th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="4" class="empty">—</td></tr>`}</tbody></table></div>
+  `);
+}
+
+async function renderCronJobs() {
+  const clusters = (await api("/k8s/clusters")).items || [];
+  state.cache.clusters = clusters;
+  if (!state.cronCluster && clusters[0]) state.cronCluster = clusters[0].name;
+  let items = [];
+  let err = "";
+  if (state.cronCluster) {
+    try {
+      const q = new URLSearchParams({ cluster: state.cronCluster });
+      if (state.cronNamespace) q.set("namespace", state.cronNamespace);
+      items = (await api("/k8s/cronjobs?" + q.toString())).items || [];
+    } catch (e) { err = e.message; }
+  }
+  const options = clusters.map((c) => `<option value="${esc(c.name)}" ${c.name === state.cronCluster ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  const rows = items.map((c) => `<tr>
+    <td>${esc(c.namespace)}</td>
+    <td class="mono">${esc(c.name)}</td>
+    <td class="mono">${esc(c.schedule)}</td>
+    <td>${c.suspend ? `<span class="pill warn">${esc(t("suspend"))}</span>` : `<span class="pill good">${esc(t("resume"))}</span>`}</td>
+    <td>${esc(c.active)}</td>
+    <td class="mono">${esc(c.lastScheduleTime || "")}</td>
+    <td class="actions">
+      <button class="btn small" data-action="trigger-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(t("trigger"))}</button>
+      <button class="btn ghost small" data-action="${c.suspend ? "resume-cj" : "suspend-cj"}" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(c.suspend ? t("resume") : t("suspend"))}</button>
+      <button class="btn ghost small" data-action="edit-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}" data-schedule="${esc(c.schedule)}" data-policy="${esc(c.concurrencyPolicy || "Allow")}">${esc(t("edit"))}</button>
+    </td>
+  </tr>`).join("");
+  return layout(t("cronjobs"), "", `
+    <div class="banner">${esc(t("k8sNote"))}</div>
+    ${err ? `<div class="banner warn">${esc(err)}</div>` : ""}
+    <div class="toolbar">
+      <select data-action="pick-cluster">${options || `<option value="">—</option>`}</select>
+      <input id="cron-ns" placeholder="${esc(t("namespace"))}" value="${esc(state.cronNamespace)}">
+      <button class="btn ghost" data-action="load-cron">${esc(t("load"))}</button>
+    </div>
+    <div class="panel"><table><thead><tr>
+      <th>${esc(t("namespace"))}</th><th>${esc(t("name"))}</th><th>${esc(t("schedule"))}</th><th></th><th>${esc(t("active"))}</th><th>${esc(t("last"))}</th><th></th>
+    </tr></thead><tbody>${rows || `<tr><td colspan="7" class="empty">${esc(t("emptyCron"))}</td></tr>`}</tbody></table></div>
+  `);
+}
+
+function pager(page, size, total, kind) {
+  const pages = Math.max(1, Math.ceil((total || 0) / (size || 20)));
+  return `<div class="pager"><button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="-1">${esc(t("prev"))}</button>
+    <span>${page} / ${pages}</span>
+    <button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="1">${esc(t("next"))}</button></div>`;
+}
+
+function appForm(a) {
+  a = a || { addressType: 0, sortOrder: 0 };
+  return `<form data-form="app" class="grid-form">
+    <input type="hidden" name="original" value="${esc(a.appName || "")}">
+    <label class="field">${esc(t("appName"))}<input name="appName" required value="${esc(a.appName || "")}" ${a.appName ? "readonly" : ""}></label>
+    <label class="field">${esc(t("title"))}<input name="title" required value="${esc(a.title || "")}"></label>
+    <label class="field">${esc(t("addressType"))}<select name="addressType">
+      <option value="0" ${a.addressType === 0 ? "selected" : ""}>${esc(t("auto"))}</option>
+      <option value="1" ${a.addressType === 1 ? "selected" : ""}>${esc(t("manual"))}</option>
+    </select></label>
+    <label class="field">${esc(t("sort"))}<input name="sortOrder" type="number" value="${esc(a.sortOrder || 0)}"></label>
+    <label class="field span-2">${esc(t("addressList"))}<input name="addressList" value="${esc(a.addressList || "")}" placeholder="http://10.0.0.1:9999/"></label>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+function jobForm(j) {
+  j = Object.assign({
+    cron: "0 0/1 * * * ?", routeStrategy: "APP_ROUND", blockStrategy: "SERIAL_EXECUTION",
+    glueType: "BEAN", misfireStrategy: "DO_NOTHING", executorTimeout: 0, failRetryCount: 0, enabled: true,
+  }, j || {});
+  const apps = state.cache.apps || [];
+  const opts = apps.map((a) => `<option value="${esc(a.appName)}" ${a.appName === j.appName ? "selected" : ""}>${esc(a.appName)}</option>`).join("");
+  const strat = ["APP_ROUND", "JOB_ROUND", "RANDOM", "FAILOVER"].map((s) => `<option ${j.routeStrategy === s ? "selected" : ""}>${s}</option>`).join("");
+  const block = ["SERIAL_EXECUTION", "DISCARD_LATER", "COVER_EARLY"].map((s) => `<option ${j.blockStrategy === s ? "selected" : ""}>${s}</option>`).join("");
+  return `<form data-form="job" class="grid-form">
+    <input type="hidden" name="id" value="${esc(j.id || "")}">
+    <label class="field">${esc(t("appName"))}<select name="appName" required>${opts}</select></label>
+    <label class="field">${esc(t("jobDesc"))}<input name="jobDesc" required value="${esc(j.jobDesc || "")}"></label>
+    <label class="field span-2">${esc(t("cron"))}<input name="cron" required value="${esc(j.cron || "")}"></label>
+    <div class="span-2 help" id="cron-next">${esc(t("cronHelp"))}</div>
+    <label class="field">${esc(t("route"))}<select name="routeStrategy">${strat}</select></label>
+    <label class="field">${esc(t("block"))}<select name="blockStrategy">${block}</select></label>
+    <label class="field">${esc(t("handler"))}<input name="executorHandler" required value="${esc(j.executorHandler || "demoJobHandler")}"></label>
+    <label class="field">${esc(t("author"))}<input name="author" value="${esc(j.author || "")}"></label>
+    <label class="field span-2">${esc(t("param"))}<input name="executorParam" value="${esc(j.executorParam || "")}"></label>
+    <label class="field">${esc(t("timeout"))}<input name="executorTimeout" type="number" min="0" value="${esc(j.executorTimeout || 0)}"></label>
+    <label class="field">${esc(t("retry"))}<input name="failRetryCount" type="number" min="0" max="10" value="${esc(j.failRetryCount || 0)}"></label>
+    <label class="field">${esc(t("alarm"))}<input name="alarmEmail" value="${esc(j.alarmEmail || "")}"></label>
+    <label class="field check span-2"><input name="enabled" type="checkbox" ${j.enabled ? "checked" : ""}> ${esc(t("enabled"))}</label>
+    <div class="span-2 help">${esc(t("blockHelp"))}</div>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+function clusterForm(c) {
+  c = c || { namespaceAllowlist: "default" };
+  return `<form data-form="cluster" class="grid-form">
+    <input type="hidden" name="original" value="${esc(c.name || "")}">
+    <label class="field">${esc(t("title"))}<input name="name" required value="${esc(c.name || "")}" ${c.name ? "readonly" : ""} placeholder="dev"></label>
+    <label class="field">${esc(t("apiServer"))}<input name="apiServer" value="${esc(c.apiServer || "")}"></label>
+    <label class="field span-2">${esc(t("kubeconfig"))}<input name="kubeconfigPath" value="${esc(c.kubeconfigPath || "")}" placeholder="/var/run/roundjob/kubeconfig"></label>
+    <label class="field span-2">${esc(t("allowlist"))}<input name="namespaceAllowlist" value="${esc(c.namespaceAllowlist || "")}" placeholder="default,jobs"></label>
+    <label class="field span-2"><span><input name="inCluster" type="checkbox" ${c.inCluster ? "checked" : ""}> ${esc(t("inCluster"))}</span></label>
+    <div class="span-2 help">${esc(t("allowHelp"))}</div>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+function cronForm(ns, name, schedule, policy) {
+  const policies = ["Allow", "Forbid", "Replace"].map((p) => `<option ${p === policy ? "selected" : ""}>${p}</option>`).join("");
+  return `<form data-form="cronjob" class="grid-form">
+    <input type="hidden" name="namespace" value="${esc(ns)}">
+    <input type="hidden" name="name" value="${esc(name)}">
+    <label class="field span-2">${esc(t("schedule"))}<input name="schedule" required value="${esc(schedule)}"></label>
+    <div class="span-2 help">Kubernetes cron：分 时 日 月 周。不要填写 Quartz 秒字段。</div>
+    <label class="field">${esc(t("concurrency"))}<select name="concurrencyPolicy">${policies}</select></label>
+    <label class="field">successfulJobsHistoryLimit<input name="successfulJobsHistoryLimit" type="number" min="0" max="100" value="3"></label>
+    <label class="field">failedJobsHistoryLimit<input name="failedJobsHistoryLimit" type="number" min="0" max="100" value="1"></label>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+document.getElementById("app").addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  try {
+    if (action === "nav") return go(btn.dataset.page);
+    if (action === "lang") {
+      state.lang = state.lang === "zh" ? "en" : "zh";
+      localStorage.setItem("roundjob.lang", state.lang);
+      document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+      return render();
+    }
+    if (action === "logout") {
+      state.token = ""; state.me = null;
+      localStorage.removeItem("roundjob.token");
+      return render();
+    }
+    if (action === "refresh" || action === "modal-close") {
+      state.modal = null;
+      return render();
+    }
+    if (action === "new-app") { state.modal = { title: t("newApp"), body: appForm(null) }; return render(); }
+    if (action === "edit-app") {
+      const a = (state.cache.apps || []).find((x) => x.appName === btn.dataset.name);
+      state.modal = { title: t("edit"), body: appForm(a) };
+      return render();
+    }
+    if (action === "delete-app") {
+      if (!confirm(t("confirmDel"))) return;
+      await api("/api/apps/" + encodeURIComponent(btn.dataset.name), { method: "DELETE" });
+      return render();
+    }
+    if (action === "new-job") {
+      if (!state.cache.apps) state.cache.apps = (await api("/api/apps")).items || [];
+      state.modal = { title: t("newJob"), body: jobForm({ appName: state.jobApp }) };
+      return render();
+    }
+    if (action === "edit-job") {
+      const j = await api("/api/jobs/" + btn.dataset.id);
+      state.modal = { title: t("edit"), body: jobForm(j) };
+      return render();
+    }
+    if (action === "delete-job") {
+      if (!confirm(t("confirmDel"))) return;
+      await api("/api/jobs/" + btn.dataset.id, { method: "DELETE" });
+      return render();
+    }
+    if (action === "enable-job" || action === "disable-job") {
+      await api(`/api/jobs/${btn.dataset.id}/${action === "enable-job" ? "enable" : "disable"}`, { method: "POST", body: "{}" });
+      return render();
+    }
+    if (action === "trigger-job") {
+      const log = await api("/api/jobs/" + btn.dataset.id + "/trigger", { method: "POST", body: "{}" });
+      toast("log " + log.id + " → " + (log.executorAddress || log.triggerCode));
+      return;
+    }
+    if (action === "filter-job-app") return;
+    if (action === "filter-logs") {
+      const input = document.querySelector('input[name="logApp"]');
+      state.logApp = input ? input.value.trim() : "";
+      state.logPage = 1;
+      return render();
+    }
+    if (action === "open-log" || action === "more-log") {
+      const log = await api("/api/logs/" + btn.dataset.id);
+      if (action === "more-log" || state.page === "logs") {
+        try {
+          const body = await api("/api/logs/" + btn.dataset.id + "/executor-log?fromLineNum=1");
+          log.execLog = body.logContent || "";
+        } catch (e) { log.execLog = e.message; }
+      }
+      state.page = "logs";
+      state.detail = log;
+      location.hash = "#/logs";
+      return render();
+    }
+    if (action === "kill-log") {
+      const res = await api("/api/logs/" + btn.dataset.id + "/kill", { method: "POST", body: "{}" });
+      toast("kill " + res.code + " " + (res.message || ""));
+      return;
+    }
+    if (action === "page") {
+      const dir = Number(btn.dataset.dir);
+      if (btn.dataset.kind === "job") state.jobPage = Math.max(1, state.jobPage + dir);
+      else state.logPage = Math.max(1, state.logPage + dir);
+      return render();
+    }
+    if (action === "new-cluster") { state.modal = { title: t("newCluster"), body: clusterForm(null) }; return render(); }
+    if (action === "edit-cluster") {
+      const c = (state.cache.clusters || []).find((x) => x.name === btn.dataset.name);
+      state.modal = { title: t("edit"), body: clusterForm(c) };
+      return render();
+    }
+    if (action === "delete-cluster") {
+      if (!confirm(t("confirmDel"))) return;
+      await api("/k8s/clusters/" + encodeURIComponent(btn.dataset.name), { method: "DELETE" });
+      return render();
+    }
+    if (action === "pick-cluster") return;
+    if (action === "load-cron") {
+      const sel = document.querySelector("[data-action=pick-cluster]");
+      const ns = document.getElementById("cron-ns");
+      if (sel) state.cronCluster = sel.value;
+      if (ns) state.cronNamespace = ns.value.trim();
+      return render();
+    }
+    if (action === "suspend-cj" || action === "resume-cj" || action === "trigger-cj") {
+      const path = `/k8s/cronjobs/${encodeURIComponent(state.cronCluster)}/${encodeURIComponent(btn.dataset.ns)}/${encodeURIComponent(btn.dataset.name)}`;
+      if (action === "trigger-cj") {
+        const res = await api(path + "/trigger", { method: "POST", body: "{}" });
+        toast(res.jobName || "ok");
+      } else {
+        await api(path + (action === "suspend-cj" ? "/suspend" : "/resume"), { method: "POST", body: "{}" });
+      }
+      return render();
+    }
+    if (action === "edit-cj") {
+      state.modal = { title: t("edit"), body: cronForm(btn.dataset.ns, btn.dataset.name, btn.dataset.schedule, btn.dataset.policy) };
+      return render();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+document.getElementById("app").addEventListener("change", (ev) => {
+  if (ev.target.matches("[data-action=filter-job-app]")) {
+    state.jobApp = ev.target.value;
+    state.jobPage = 1;
+    render();
+  }
+  if (ev.target.matches("[data-action=pick-cluster]")) {
+    state.cronCluster = ev.target.value;
+    render();
+  }
+});
+
+document.getElementById("app").addEventListener("input", (ev) => {
+  if (!ev.target.matches('input[name="cron"]')) return;
+  clearTimeout(inputPreview._t);
+  const expr = ev.target.value;
+  inputPreview._t = setTimeout(async () => {
+    const box = document.getElementById("cron-next");
+    if (!box) return;
+    try {
+      const data = await api("/api/cron/next?n=5&expr=" + encodeURIComponent(expr));
+      box.textContent = t("nextFire") + ": " + (data.next || []).join("  ");
+    } catch (e) {
+      box.textContent = e.message;
+    }
+  }, 250);
+});
+function inputPreview() {}
+
+document.getElementById("app").addEventListener("submit", async (ev) => {
+  const form = ev.target.closest("form");
+  if (!form) return;
+  ev.preventDefault();
+  const fd = new FormData(form);
+  try {
+    if (form.dataset.form === "login") {
+      const data = await api("/api/login", { method: "POST", body: JSON.stringify({ username: fd.get("username"), password: fd.get("password") }) });
+      state.token = data.token;
+      localStorage.setItem("roundjob.token", data.token);
+      state.me = { sub: data.username, role: data.role };
+      state.page = "dashboard";
+      location.hash = "#/dashboard";
+      return render();
+    }
+    if (form.dataset.form === "app") {
+      const body = {
+        appName: String(fd.get("appName") || "").trim(),
+        title: String(fd.get("title") || "").trim(),
+        addressType: Number(fd.get("addressType")),
+        addressList: String(fd.get("addressList") || ""),
+        sortOrder: Number(fd.get("sortOrder") || 0),
+      };
+      const original = fd.get("original");
+      if (original) await api("/api/apps/" + encodeURIComponent(original), { method: "PUT", body: JSON.stringify(body) });
+      else await api("/api/apps", { method: "POST", body: JSON.stringify(body) });
+      state.modal = null;
+      return render();
+    }
+    if (form.dataset.form === "job") {
+      const body = {
+        appName: fd.get("appName"),
+        jobDesc: fd.get("jobDesc"),
+        cron: fd.get("cron"),
+        routeStrategy: fd.get("routeStrategy"),
+        blockStrategy: fd.get("blockStrategy"),
+        executorHandler: fd.get("executorHandler"),
+        executorParam: fd.get("executorParam") || "",
+        executorTimeout: Number(fd.get("executorTimeout") || 0),
+        failRetryCount: Number(fd.get("failRetryCount") || 0),
+        author: fd.get("author") || "",
+        alarmEmail: fd.get("alarmEmail") || "",
+        glueType: "BEAN",
+        misfireStrategy: "DO_NOTHING",
+        enabled: fd.get("enabled") === "on",
+      };
+      const id = fd.get("id");
+      if (id) await api("/api/jobs/" + id, { method: "PUT", body: JSON.stringify(body) });
+      else await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+      state.modal = null;
+      return render();
+    }
+    if (form.dataset.form === "cluster") {
+      const body = {
+        name: String(fd.get("name") || "").trim(),
+        apiServer: String(fd.get("apiServer") || "").trim(),
+        kubeconfigPath: String(fd.get("kubeconfigPath") || "").trim(),
+        namespaceAllowlist: String(fd.get("namespaceAllowlist") || "").trim(),
+        inCluster: fd.get("inCluster") === "on",
+      };
+      const original = fd.get("original");
+      if (original) await api("/k8s/clusters/" + encodeURIComponent(original), { method: "PUT", body: JSON.stringify(body) });
+      else await api("/k8s/clusters", { method: "POST", body: JSON.stringify(body) });
+      state.modal = null;
+      return render();
+    }
+    if (form.dataset.form === "cronjob") {
+      const ns = fd.get("namespace");
+      const name = fd.get("name");
+      const body = {
+        schedule: fd.get("schedule"),
+        concurrencyPolicy: fd.get("concurrencyPolicy"),
+        successfulJobsHistoryLimit: Number(fd.get("successfulJobsHistoryLimit")),
+        failedJobsHistoryLimit: Number(fd.get("failedJobsHistoryLimit")),
+      };
+      await api(`/k8s/cronjobs/${encodeURIComponent(state.cronCluster)}/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`, {
+        method: "PUT", body: JSON.stringify(body),
+      });
+      state.modal = null;
+      return render();
+    }
+  } catch (e) {
+    toast(e.message);
+  }
+});
+
+window.addEventListener("hashchange", () => {
+  const page = location.hash.replace("#/", "");
+  if (page && page !== state.page) {
+    state.page = page;
+    state.modal = null;
+    render();
+  }
+});
+
+document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+render();
