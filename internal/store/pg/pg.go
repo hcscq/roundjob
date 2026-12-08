@@ -436,6 +436,7 @@ func (s *Store) MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (i
 	tag, err := s.pool.Exec(ctx, `UPDATE job_logs
 		SET handle_code=502, handle_msg='execution timeout', handle_time=$1
 		WHERE handle_code=0 AND trigger_code=200 AND executor_timeout>0
+		  AND trigger_time < $1
 		  AND trigger_time + (executor_timeout * interval '1 second') < $1`, now)
 	if err != nil {
 		return 0, 0, err

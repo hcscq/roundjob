@@ -96,9 +96,11 @@ CREATE INDEX IF NOT EXISTS job_logs_job_idx ON job_logs (job_id, id DESC);
 
 -- MarkTimeouts runs every 15s. These partial indexes cover the two open-row
 -- predicates so the sweep does not scan completed logs.
--- The handle index expression matches the timeout predicate exactly.
+-- timestamptz + interval is not immutable, so the timeout predicate cannot be
+-- the index key. trigger_time < now is necessary when executor_timeout > 0,
+-- and the UPDATE includes that comparison so the planner can use this index.
 CREATE INDEX IF NOT EXISTS job_logs_handle_open_idx
-    ON job_logs ((trigger_time + (executor_timeout * interval '1 second')))
+    ON job_logs (trigger_time)
     WHERE handle_code = 0 AND trigger_code = 200 AND executor_timeout > 0;
 CREATE INDEX IF NOT EXISTS job_logs_trigger_open_idx
     ON job_logs (trigger_time)
