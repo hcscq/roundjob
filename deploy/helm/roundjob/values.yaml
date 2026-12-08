@@ -31,6 +31,8 @@ config:
   redisDB: "0"
   xxlPrefix: /xxl-job-admin
   triggerPath: /run
+  alertWebhookURL: ""
+  alertWebhookTimeout: 5s
   registryTTL: 90s
   triggerLockTTL: 60s
   shutdownDrain: 30s

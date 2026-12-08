@@ -36,10 +36,15 @@ type Config struct {
 	// Zero means 30s, applied by DrainTimeout.
 	ShutdownDrain time.Duration
 	// LogRetention is how long job_logs rows are kept. Zero disables cleanup.
-	LogRetention          time.Duration
-	XXLPrefix             string
-	TriggerPath           string
-	ExecutorHTTPTimeout   time.Duration
+	LogRetention        time.Duration
+	XXLPrefix           string
+	TriggerPath         string
+	ExecutorHTTPTimeout time.Duration
+	// AlertWebhookURL receives JSON when a trigger fails, a callback reports
+	// handleCode >= 500, or an execution times out. Empty disables delivery.
+	// alarmEmail is included in the payload and is not sent as mail.
+	AlertWebhookURL       string
+	AlertWebhookTimeout   time.Duration
 	Timezone              string
 	LogLevel              string
 	K8sEnabled            bool
@@ -89,6 +94,8 @@ func Load() Config {
 		XXLPrefix:                getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
 		TriggerPath:              getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
 		ExecutorHTTPTimeout:      getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second, &problems),
+		AlertWebhookURL:          strings.TrimSpace(os.Getenv("ROUNDJOB_ALERT_WEBHOOK_URL")),
+		AlertWebhookTimeout:      getenvDuration("ROUNDJOB_ALERT_WEBHOOK_TIMEOUT", 5*time.Second, &problems),
 		Timezone:                 getenv("ROUNDJOB_TIMEZONE", "Local"),
 		LogLevel:                 getenv("ROUNDJOB_LOG_LEVEL", "info"),
 		K8sEnabled:               getenvBool("ROUNDJOB_K8S_ENABLED", true, &problems),
@@ -150,6 +157,9 @@ func (c Config) Validate() error {
 	if c.ExecutorHTTPTimeout <= 0 {
 		return fmt.Errorf("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT must be positive")
 	}
+	if c.AlertWebhookURL != "" && c.AlertWebhookTimeout <= 0 {
+		return fmt.Errorf("ROUNDJOB_ALERT_WEBHOOK_TIMEOUT must be positive")
+	}
 	if c.XXLPrefix == "/api" || c.XXLPrefix == "/k8s" || strings.HasPrefix(c.XXLPrefix, "/api/") || strings.HasPrefix(c.XXLPrefix, "/k8s/") {
 		return fmt.Errorf("ROUNDJOB_XXL_PREFIX %q collides with the console API", c.XXLPrefix)
 	}
@@ -164,8 +174,14 @@ func (c Config) Validate() error {
 			return fmt.Errorf("ROUNDJOB_SESSION_SECRET must be at least 16 characters in production")
 		}
 	}
-	if _, err := c.AddressPolicy(); err != nil {
+	policy, err := c.AddressPolicy()
+	if err != nil {
 		return err
+	}
+	if c.AlertWebhookURL != "" {
+		if err := policy.CheckURL(c.AlertWebhookURL); err != nil {
+			return fmt.Errorf("ROUNDJOB_ALERT_WEBHOOK_URL: %w", err)
+		}
 	}
 	if err := cronjob.ValidateNamespaceCap(c.K8sNamespaceAllowlist); err != nil {
 		return fmt.Errorf("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST: %w", err)

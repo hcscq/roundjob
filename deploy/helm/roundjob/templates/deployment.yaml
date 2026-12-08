@@ -86,6 +86,10 @@ spec:
               value: {{ .Values.config.xxlPrefix | quote }}
             - name: ROUNDJOB_EXECUTOR_TRIGGER_PATH
               value: {{ .Values.config.triggerPath | quote }}
+            - name: ROUNDJOB_ALERT_WEBHOOK_URL
+              value: {{ .Values.config.alertWebhookURL | quote }}
+            - name: ROUNDJOB_ALERT_WEBHOOK_TIMEOUT
+              value: {{ .Values.config.alertWebhookTimeout | quote }}
             - name: ROUNDJOB_REGISTRY_TTL
               value: {{ .Values.config.registryTTL | quote }}
             - name: ROUNDJOB_TRIGGER_LOCK_TTL

@@ -748,7 +748,7 @@ func TestListQueryAndLogProxy(t *testing.T) {
 	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusConflict {
 		t.Fatalf("kill without address %d %s", status, raw)
 	}
-	if err := repo.UpdateTriggerResult(context.Background(), row.ID, "http://10.0.0.9:9999/", 200, "ok"); err != nil {
+	if err := repo.UpdateTriggerResult(context.Background(), row.ID, "http://10.0.0.9:9999/", 200, "ok", 1); err != nil {
 		t.Fatal(err)
 	}
 	exec.setErr(fmt.Errorf("dial tcp 10.0.0.9:9999: connection refused"))
@@ -791,7 +791,7 @@ func (p *proxyExec) Beat(context.Context, string, string) error { return nil }
 func (p *proxyExec) IdleBeat(context.Context, string, string, int64) (int, string, error) {
 	return xxl.CodeSuccess, "", nil
 }
-func (p *proxyExec) Run(context.Context, string, string, xxl.TriggerParam) (int, string, error) {
+func (p *proxyExec) Run(context.Context, string, string, string, xxl.TriggerParam) (int, string, error) {
 	return xxl.CodeSuccess, "", nil
 }
 func (p *proxyExec) Kill(context.Context, string, string, int64) (int, string, error) {
@@ -890,4 +890,99 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestUsersAuditAndLoginLimit(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	repo := mem.New()
+	st := redisstate.New(rdb, time.Minute)
+	cfg := config.Config{
+		Env: "development", AccessToken: "sekret", XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
+		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute, ExecutorHTTPTimeout: time.Second,
+		Timezone: "UTC", K8sEnabled: false, InstanceID: "users", SessionTTL: time.Hour,
+		AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	authn := auth.New(repo, secret, time.Hour)
+	exec := xxl.NewClient(cfg.AccessToken, cfg.TriggerPath, time.Second)
+	sched := scheduler.New(scheduler.Options{
+		Repo: repo, Locks: st, Cursors: st, Directory: st, Exec: exec,
+		Logger: logger, Location: time.UTC, LockTTL: time.Minute, InstanceID: "users",
+	})
+	srv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: repo, State: st, Sched: sched, Auth: authn,
+		Metrics: metrics.New(),
+		XXL:     &xxl.Handler{Registry: st, TTL: time.Minute, Token: cfg.AccessToken, Callback: sched},
+	})
+	srv.loginAccountLimit = 3
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+	status, raw := do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
+		"appName": "billing", "title": "Billing", "addressType": 0, "triggerPath": "/trigger",
+	})
+	if status != http.StatusCreated || !bytes.Contains(raw, []byte(`"triggerPath":"/trigger"`)) {
+		t.Fatalf("app %d %s", status, raw)
+	}
+	if !bytes.Contains(buf.Bytes(), []byte(`"audit":true`)) || !bytes.Contains(buf.Bytes(), []byte(`"action":"app.create"`)) || !bytes.Contains(buf.Bytes(), []byte(`"actor":"admin"`)) {
+		t.Fatalf("audit %s", buf.String())
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
+		"appName": "bad", "title": "Bad", "addressType": 0, "triggerPath": "run",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("relative path %d %s", status, raw)
+	}
+	hash, err := auth.HashPassword("viewer-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateUser(context.Background(), "viewer", hash, "VIEWER"); err != nil {
+		t.Fatal(err)
+	}
+	vtoken := login(t, admin.URL, "viewer", "viewer-pass")
+	status, _ = do(t, http.MethodGet, admin.URL+"/api/users", vtoken, nil)
+	if status != http.StatusForbidden {
+		t.Fatalf("viewer users %d", status)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/users", token, map[string]any{
+		"username": "op", "password": "operator-pass", "role": "OPERATOR",
+	})
+	if status != http.StatusCreated {
+		t.Fatalf("create user %d %s", status, raw)
+	}
+	var created store.User
+	if err := json.Unmarshal(raw, &created); err != nil || created.Role != "OPERATOR" {
+		t.Fatalf("%s %v", raw, err)
+	}
+	status, _ = do(t, http.MethodDelete, admin.URL+"/api/users/1", token, nil)
+	if status != http.StatusConflict {
+		t.Fatalf("delete last admin %d", status)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/me/password", vtoken, map[string]any{
+		"currentPassword": "viewer-pass", "newPassword": "viewer-pass-2",
+	})
+	if status != http.StatusNoContent {
+		t.Fatalf("password %d %s", status, raw)
+	}
+	if login(t, admin.URL, "viewer", "viewer-pass-2") == "" {
+		t.Fatal("new password")
+	}
+	for i := 0; i < 3; i++ {
+		status, _ = do(t, http.MethodPost, admin.URL+"/api/login", "", map[string]any{"username": "missing", "password": "nope"})
+		if status != http.StatusUnauthorized {
+			t.Fatalf("missing %d status %d", i, status)
+		}
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/login", "", map[string]any{"username": "missing", "password": "nope"})
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("limit %d %s", status, raw)
+	}
 }

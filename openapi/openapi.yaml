@@ -64,6 +64,217 @@ paths:
           description: bearer token
         "401":
           description: rejected
+        "429":
+          description: too many attempts for this IP or account
+  /api/me:
+    get:
+      tags: [console]
+      summary: Current session
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: subject, role, and expiry
+  /api/me/password:
+    post:
+      tags: [console]
+      summary: Change the signed-in user's password
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: {type: string}
+                newPassword: {type: string, minLength: 8, maxLength: 72}
+      responses:
+        "204":
+          description: updated
+        "401":
+          description: current password is wrong
+  /api/system:
+    get:
+      tags: [console]
+      summary: Process settings that are safe to show
+      description: alertWebhook is true when ROUNDJOB_ALERT_WEBHOOK_URL is set. The URL itself is not returned.
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: version, timezone, trigger path, and whether a webhook is configured
+  /api/stats:
+    get:
+      tags: [console]
+      summary: Console summary
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: app, job, and 24h trigger counts plus this replica's counters
+  /api/cron/next:
+    get:
+      tags: [console]
+      summary: Next Quartz fire times
+      description: This is the executor-job expression, not the Kubernetes CronJob preview at /k8s/cron/next.
+      security: [{bearer: []}]
+      parameters:
+        - in: query
+          name: expr
+          required: true
+          schema: {type: string}
+        - in: query
+          name: n
+          schema: {type: integer, minimum: 1, maximum: 8}
+      responses:
+        "200":
+          description: RFC3339 times
+        "400":
+          description: invalid expression
+  /api/users:
+    get:
+      tags: [console]
+      summary: List console users
+      description: ADMIN only (user:admin, covered by the ADMIN role's *). Password hashes are omitted.
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: users
+        "403":
+          description: not ADMIN
+    post:
+      tags: [console]
+      summary: Create a console user
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserWrite"
+      responses:
+        "201":
+          description: created
+        "409":
+          description: username exists
+  /api/users/{id}:
+    put:
+      tags: [console]
+      summary: Change role or password
+      description: Omitting password keeps the current hash. Demoting the last ADMIN is rejected.
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer, format: int64}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: {type: string, enum: [ADMIN, OPERATOR, VIEWER]}
+                password: {type: string}
+      responses:
+        "200":
+          description: updated
+        "409":
+          description: last admin
+    delete:
+      tags: [console]
+      summary: Delete a console user
+      description: Refuses to delete the last ADMIN.
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer, format: int64}
+      responses:
+        "204":
+          description: deleted
+        "409":
+          description: last admin
+  /api/apps:
+    get:
+      tags: [console]
+      summary: List executor apps
+      security: [{bearer: []}]
+      responses:
+        "200":
+          description: apps, including triggerPath
+    post:
+      tags: [console]
+      summary: Create an executor app
+      security: [{bearer: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/App"
+      responses:
+        "201":
+          description: created
+  /api/apps/{name}:
+    get:
+      tags: [console]
+      summary: Get one executor app
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: app
+    put:
+      tags: [console]
+      summary: Update an executor app
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/App"
+      responses:
+        "200":
+          description: updated
+    delete:
+      tags: [console]
+      summary: Delete an executor app
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "204":
+          description: deleted
+        "409":
+          description: still referenced by jobs
+  /api/apps/{name}/instances:
+    get:
+      tags: [console]
+      summary: Online executor addresses
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: registry or manual addresses
   /api/jobs:
     get:
       tags: [console]
@@ -89,6 +300,54 @@ paths:
       responses:
         "201":
           description: created
+  /api/jobs/{id}:
+    get:
+      tags: [console]
+      summary: Get one job
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/jobId"
+      responses:
+        "200":
+          description: job
+    put:
+      tags: [console]
+      summary: Update a job
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/jobId"
+      responses:
+        "200":
+          description: updated
+    delete:
+      tags: [console]
+      summary: Delete a job
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/jobId"
+      responses:
+        "204":
+          description: deleted
+  /api/jobs/{id}/enable:
+    post:
+      tags: [console]
+      summary: Enable a job
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/jobId"
+      responses:
+        "200":
+          description: enabled job
+  /api/jobs/{id}/disable:
+    post:
+      tags: [console]
+      summary: Disable a job
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/jobId"
+      responses:
+        "200":
+          description: disabled job
   /api/jobs/{id}/trigger:
     post:
       tags: [console]
@@ -99,6 +358,16 @@ paths:
           name: id
           required: true
           schema: {type: integer}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                executorParam:
+                  type: string
+                  description: When present, overrides the saved parameter for this fire only.
       responses:
         "200":
           description: scheduling log
@@ -112,6 +381,40 @@ paths:
       responses:
         "200":
           description: page of logs
+  /api/logs/{id}:
+    get:
+      tags: [console]
+      summary: One scheduling log
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/logId"
+      responses:
+        "200":
+          description: log, including the real attempt count
+  /api/logs/{id}/executor-log:
+    get:
+      tags: [console]
+      summary: Rolling executor output
+      description: Pass fromLineNum as the previous toLineNum + 1 until isEnd is true.
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/logId"
+        - in: query
+          name: fromLineNum
+          schema: {type: integer, default: 1}
+      responses:
+        "200":
+          description: fromLineNum, toLineNum, logContent, isEnd
+  /api/logs/{id}/kill:
+    post:
+      tags: [console]
+      summary: Ask the executor to stop the job id from this log
+      security: [{bearer: []}]
+      parameters:
+        - $ref: "#/components/parameters/logId"
+      responses:
+        "200":
+          description: executor code and message
   /xxl-job-admin/api/registry:
     post:
       tags: [xxl]
@@ -206,6 +509,44 @@ paths:
           description: secret material, path, allow-list, or invalid name
         "403":
           description: k8s:write is not enough
+  /k8s/clusters/{name}:
+    get:
+      tags: [k8s]
+      summary: Get one connection reference
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: cluster without kubeconfigPath
+    put:
+      tags: [k8s]
+      summary: Update a connection reference
+      description: Requires k8s:admin. An empty kubeconfigPath keeps the stored file.
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "200":
+          description: updated
+    delete:
+      tags: [k8s]
+      summary: Delete a connection reference
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: name
+          required: true
+          schema: {type: string}
+      responses:
+        "204":
+          description: deleted
   /k8s/cron/next:
     get:
       tags: [k8s]
@@ -316,6 +657,16 @@ components:
       type: http
       scheme: bearer
   parameters:
+    jobId:
+      in: path
+      name: id
+      required: true
+      schema: {type: integer, format: int64}
+    logId:
+      in: path
+      name: id
+      required: true
+      schema: {type: integer, format: int64}
     cluster:
       in: path
       name: cluster
@@ -332,6 +683,24 @@ components:
       required: true
       schema: {type: string}
   schemas:
+    App:
+      type: object
+      properties:
+        appName: {type: string}
+        title: {type: string}
+        addressType: {type: integer, enum: [0, 1]}
+        addressList: {type: string}
+        triggerPath:
+          type: string
+          description: Empty inherits ROUNDJOB_EXECUTOR_TRIGGER_PATH. Otherwise an absolute path such as /run or /trigger.
+        sortOrder: {type: integer}
+    UserWrite:
+      type: object
+      required: [username, password, role]
+      properties:
+        username: {type: string}
+        password: {type: string, minLength: 8, maxLength: 72}
+        role: {type: string, enum: [ADMIN, OPERATOR, VIEWER]}
     RegistryParam:
       type: object
       properties:

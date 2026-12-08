@@ -111,6 +111,8 @@ func (s *Server) mapStore(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "still referenced by jobs")
 	case errors.Is(err, store.ErrInvalidReference):
 		writeErr(w, http.StatusBadRequest, "referenced app does not exist")
+	case errors.Is(err, store.ErrLastAdmin):
+		writeErr(w, http.StatusConflict, "cannot remove the last admin")
 	default:
 		s.log.Error("store", "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")

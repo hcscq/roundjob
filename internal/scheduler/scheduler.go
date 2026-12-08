@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/roundjob/roundjob/internal/alert"
 	"github.com/roundjob/roundjob/internal/cronexpr"
 	"github.com/roundjob/roundjob/internal/job"
 	"github.com/roundjob/roundjob/internal/metrics"
@@ -37,7 +38,8 @@ type Executor interface {
 	// IdleBeat reports whether jobID is idle on addr. Code 200 means idle.
 	// BUSYOVER uses it. It is not an instance-wide load signal.
 	IdleBeat(ctx context.Context, addr, appName string, jobID int64) (int, string, error)
-	Run(ctx context.Context, addr, appName string, p xxl.TriggerParam) (int, string, error)
+	// Run posts a trigger. path is the per-app trigger path; empty uses the client default.
+	Run(ctx context.Context, addr, appName, path string, p xxl.TriggerParam) (int, string, error)
 	Kill(ctx context.Context, addr, appName string, jobID int64) (int, string, error)
 	FetchLog(ctx context.Context, addr, appName string, p xxl.LogParam) (xxl.LogResult, error)
 }
@@ -71,6 +73,7 @@ type Scheduler struct {
 	cursors      Cursors
 	directory    Directory
 	exec         Executor
+	alerts       Alerter
 	metrics      *metrics.Metrics
 	log          *slog.Logger
 	loc          *time.Location
@@ -119,6 +122,7 @@ type Options struct {
 	Cursors      Cursors
 	Directory    Directory
 	Exec         Executor
+	Alerts       Alerter
 	Metrics      *metrics.Metrics
 	Logger       *slog.Logger
 	Location     *time.Location
@@ -151,7 +155,7 @@ func New(o Options) *Scheduler {
 	fireCtx, fireCancel := context.WithCancel(context.Background())
 	s := &Scheduler{
 		repo: o.Repo, locks: o.Locks, cursors: o.Cursors, directory: o.Directory,
-		exec: o.Exec, metrics: o.Metrics, log: o.Logger, loc: o.Location,
+		exec: o.Exec, alerts: o.Alerts, metrics: o.Metrics, log: o.Logger, loc: o.Location,
 		lockTTL: o.LockTTL, instanceID: o.InstanceID, logRetention: o.LogRetention,
 		tasks: make(chan fireTask, o.Queue), accepting: true,
 		fireCtx: fireCtx, fireCancel: fireCancel,
@@ -238,13 +242,23 @@ func (s *Scheduler) SweepLoop(ctx context.Context) {
 // SweepOnce applies timeout and stale-trigger updates.
 func (s *Scheduler) SweepOnce(ctx context.Context) {
 	now := time.Now()
-	handleN, staleN, err := s.repo.MarkTimeouts(ctx, now, now.Add(-s.lockTTL))
+	timedOut, stale, err := s.repo.MarkTimeouts(ctx, now, now.Add(-s.lockTTL))
 	if err != nil {
 		s.log.Error("sweep timeouts", "err", err)
 		return
 	}
-	if handleN > 0 || staleN > 0 {
-		s.log.Info("sweep timeouts", "handleTimeouts", handleN, "staleTriggers", staleN)
+	if len(timedOut) > 0 || len(stale) > 0 {
+		s.log.Info("sweep timeouts", "handleTimeouts", len(timedOut), "staleTriggers", len(stale))
+	}
+	for _, row := range timedOut {
+		s.notifyLog(ctx, row, 502, row.HandleMsg)
+	}
+	for _, row := range stale {
+		code := row.TriggerCode
+		if code == 0 {
+			code = xxl.CodeFail
+		}
+		s.notifyLog(ctx, row, code, row.TriggerMsg)
 	}
 	if s.logRetention > 0 {
 		n, err := s.repo.PurgeLogs(ctx, now.Add(-s.logRetention))
@@ -435,13 +449,17 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 		return FireResult{}, err
 	}
 
-	code, addr, msg := s.dispatch(ctx, j, row, param)
-	if err := s.repo.UpdateTriggerResult(ctx, row.ID, addr, code, msg); err != nil {
+	code, addr, msg, attempt := s.dispatch(ctx, j, row, param)
+	if err := s.repo.UpdateTriggerResult(ctx, row.ID, addr, code, msg, attempt); err != nil {
 		return FireResult{}, err
 	}
 	row.ExecutorAddress = addr
 	row.TriggerCode = code
 	row.TriggerMsg = msg
+	row.Attempt = attempt
+	if code != xxl.CodeSuccess {
+		s.notifyJob(j, row.ID, code, msg)
+	}
 	result := "success"
 	switch {
 	case code == xxl.CodeSuccess:
@@ -456,15 +474,28 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 	return FireResult{Log: row}, nil
 }
 
-func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog, param string) (code int, addr, msg string) {
+func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog, param string) (code int, addr, msg string, used int) {
 	tries := 1 + j.FailRetryCount
 	var lines []string
+	app, appErr := s.repo.GetApp(ctx, j.AppName)
+	path := ""
+	if appErr == nil {
+		path = app.TriggerPath
+	}
 	// Addresses that failed a probe or a trigger POST are not contacted again
 	// on a later attempt. A busy idleBeat answer is not a failure: the job may
 	// be idle on the next attempt.
 	failed := map[string]struct{}{}
+	used = 1
 	for attempt := 1; attempt <= tries; attempt++ {
-		addrs, err := s.addresses(ctx, j.AppName)
+		used = attempt
+		var addrs []string
+		var err error
+		if appErr != nil {
+			err = appErr
+		} else {
+			addrs, err = s.addressesOf(ctx, app)
+		}
 		if err != nil {
 			lines = append(lines, fmt.Sprintf("attempt %d: address lookup: %s", attempt, err.Error()))
 			code = xxl.CodeFail
@@ -492,7 +523,7 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 			continue
 		}
 		addr = chosen
-		runCode, runMsg, runErr := s.exec.Run(ctx, chosen, j.AppName, xxl.TriggerParam{
+		runCode, runMsg, runErr := s.exec.Run(ctx, chosen, j.AppName, path, xxl.TriggerParam{
 			JobID:                 j.ID,
 			ExecutorHandler:       j.ExecutorHandler,
 			ExecutorParams:        param,
@@ -528,7 +559,10 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 	if code == 0 {
 		code = xxl.CodeFail
 	}
-	return code, addr, msg
+	if used < 1 {
+		used = 1
+	}
+	return code, addr, msg, used
 }
 
 func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (string, string, []string, error) {
@@ -597,15 +631,11 @@ func withoutFailed(addrs []string, failed map[string]struct{}) []string {
 	return out
 }
 
-func (s *Scheduler) addresses(ctx context.Context, appName string) ([]string, error) {
-	app, err := s.repo.GetApp(ctx, appName)
-	if err != nil {
-		return nil, err
-	}
+func (s *Scheduler) addressesOf(ctx context.Context, app store.App) ([]string, error) {
 	if app.AddressType == job.AddressManual {
 		return router.SortAddresses(job.ManualAddresses(app.AddressList)), nil
 	}
-	return s.directory.Addresses(ctx, appName)
+	return s.directory.Addresses(ctx, app.AppName)
 }
 
 // OnCallback records executor handle results. Unknown log ids fail the call
@@ -631,6 +661,11 @@ func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) 
 			return err
 		}
 		applied = append(applied, it)
+		if it.HandleCode >= 500 {
+			if row, err := s.repo.GetLog(ctx, it.LogID); err == nil {
+				s.notifyLog(ctx, row, it.HandleCode, it.HandleMsg)
+			}
+		}
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("log item not found: %s", strings.Join(missing, ","))
@@ -657,6 +692,12 @@ func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) 
 	return s.exec.Kill(ctx, row.ExecutorAddress, row.AppName, row.JobID)
 }
 
+// Alerter receives failure events. Nil disables delivery.
+// Notify must not block the scheduler for long; the webhook implementation posts asynchronously.
+type Alerter interface {
+	Notify(alert.Event)
+}
+
 // ExecutorLog proxies /log. fromLineNum is the executor's cursor.
 func (s *Scheduler) ExecutorLog(ctx context.Context, logID int64, fromLineNum int) (xxl.LogResult, error) {
 	row, err := s.repo.GetLog(ctx, logID)
@@ -675,6 +716,24 @@ func (s *Scheduler) ExecutorLog(ctx context.Context, logID int64, fromLineNum in
 		LogID:       row.ID,
 		FromLineNum: fromLineNum,
 	})
+}
+
+func (s *Scheduler) notifyJob(j store.Job, logID int64, code int, msg string) {
+	if s.alerts == nil || code == xxl.CodeSuccess {
+		return
+	}
+	s.alerts.Notify(alert.Event{
+		JobID: j.ID, AppName: j.AppName, LogID: logID,
+		AlarmEmail: j.AlarmEmail, Author: j.Author, Code: code, Msg: msg,
+	})
+}
+
+func (s *Scheduler) notifyLog(ctx context.Context, row store.JobLog, code int, msg string) {
+	j, err := s.repo.GetJob(ctx, row.JobID)
+	if err != nil {
+		j = store.Job{ID: row.JobID, AppName: row.AppName}
+	}
+	s.notifyJob(j, row.ID, code, msg)
 }
 
 func (s *Scheduler) observe(result string, started time.Time, timed bool) {

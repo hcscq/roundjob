@@ -71,7 +71,7 @@ func (h *Handler) registry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.RegistryKey = strings.TrimSpace(p.RegistryKey)
-	p.RegistryValue = strings.TrimSpace(p.RegistryValue)
+	p.RegistryValue = job.NormalizeAddress(p.RegistryValue)
 	if !job.ValidAppName(p.RegistryKey) {
 		WriteReturn(w, CodeFail, "invalid registryKey", nil)
 		return
@@ -97,11 +97,13 @@ func (h *Handler) registryRemove(w http.ResponseWriter, r *http.Request) {
 		WriteReturn(w, CodeFail, "invalid registry body", nil)
 		return
 	}
-	if !job.ValidAppName(strings.TrimSpace(p.RegistryKey)) || strings.TrimSpace(p.RegistryValue) == "" {
+	p.RegistryKey = strings.TrimSpace(p.RegistryKey)
+	p.RegistryValue = job.NormalizeAddress(p.RegistryValue)
+	if !job.ValidAppName(p.RegistryKey) || p.RegistryValue == "" {
 		WriteReturn(w, CodeFail, "invalid registry param", nil)
 		return
 	}
-	if err := h.Registry.Deregister(r.Context(), strings.TrimSpace(p.RegistryKey), strings.TrimSpace(p.RegistryValue)); err != nil {
+	if err := h.Registry.Deregister(r.Context(), p.RegistryKey, p.RegistryValue); err != nil {
 		WriteReturn(w, CodeFail, "registryRemove failed", nil)
 		return
 	}

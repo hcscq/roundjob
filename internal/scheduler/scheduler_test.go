@@ -16,6 +16,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/roundjob/roundjob/internal/alert"
 	"github.com/roundjob/roundjob/internal/job"
 	"github.com/roundjob/roundjob/internal/metrics"
 	"github.com/roundjob/roundjob/internal/protocol/xxl"
@@ -27,6 +28,7 @@ import (
 type fakeExec struct {
 	mu      sync.Mutex
 	runs    []xxl.TriggerParam
+	paths   []string
 	beats   []string
 	idles   []string
 	fail    map[string]bool
@@ -37,11 +39,19 @@ type fakeExec struct {
 	onRun   func(ctx context.Context, addr string, p xxl.TriggerParam) (int, string, error)
 }
 
+func addrMarked(m map[string]bool, addr string) bool {
+	if m == nil {
+		return false
+	}
+	trimmed := strings.TrimRight(addr, "/")
+	return m[addr] || m[trimmed] || m[trimmed+"/"]
+}
+
 func (f *fakeExec) Beat(_ context.Context, addr, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.beats = append(f.beats, addr)
-	if f.fail[addr] {
+	if addrMarked(f.fail, addr) {
 		return fmt.Errorf("down")
 	}
 	return nil
@@ -53,11 +63,18 @@ func (f *fakeExec) IdleBeat(_ context.Context, addr, _ string, jobID int64) (int
 	hook := f.onIdle
 	var callErr error
 	if f.idleErr != nil {
-		callErr = f.idleErr[addr]
+		for _, key := range []string{addr, strings.TrimRight(addr, "/"), strings.TrimRight(addr, "/") + "/"} {
+			if err, ok := f.idleErr[key]; ok {
+				callErr = err
+				break
+			}
+		}
 	}
 	busy := false
-	if jobs := f.busy[addr]; jobs != nil {
-		busy = jobs[jobID]
+	for _, key := range []string{addr, strings.TrimRight(addr, "/"), strings.TrimRight(addr, "/") + "/"} {
+		if jobs := f.busy[key]; jobs != nil && jobs[jobID] {
+			busy = true
+		}
 	}
 	f.mu.Unlock()
 	if hook != nil {
@@ -72,11 +89,12 @@ func (f *fakeExec) IdleBeat(_ context.Context, addr, _ string, jobID int64) (int
 	return xxl.CodeSuccess, "ok", nil
 }
 
-func (f *fakeExec) Run(ctx context.Context, addr, _ string, p xxl.TriggerParam) (int, string, error) {
+func (f *fakeExec) Run(ctx context.Context, addr, _, path string, p xxl.TriggerParam) (int, string, error) {
 	f.mu.Lock()
 	f.runs = append(f.runs, p)
+	f.paths = append(f.paths, path)
 	hook := f.onRun
-	fail := f.fail[addr] || f.runFail[addr]
+	fail := addrMarked(f.fail, addr) || addrMarked(f.runFail, addr)
 	f.mu.Unlock()
 	if hook != nil {
 		return hook(ctx, addr, p)
@@ -180,7 +198,7 @@ func TestTwoReplicasNoDoubleFire(t *testing.T) {
 	const n = 40
 	seed(t, repo, n, job.RouteAppRound, "0 0 0 * * ?")
 	ctx := context.Background()
-	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/", "http://10.0.0.3:9999/", "http://10.0.0.4:9999/"} {
+	for _, addr := range []string{"http://10.0.0.1:9999", "http://10.0.0.2:9999", "http://10.0.0.3:9999", "http://10.0.0.4:9999"} {
 		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +249,7 @@ func TestUniqueIndexAbortsSecondFire(t *testing.T) {
 	_, repo, ex, st := harness(t, allowAll{})
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	// Two schedulers, like two replicas. One scheduler's Tick shares a WaitGroup,
@@ -264,7 +282,7 @@ func TestAppRoundOnOneTickIsEven(t *testing.T) {
 	ctx := context.Background()
 	const n = 16
 	seed(t, repo, n, job.RouteAppRound, "* * * * * ?")
-	addrs := []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/", "http://10.0.0.3:9999/", "http://10.0.0.4:9999/"}
+	addrs := []string{"http://10.0.0.1:9999", "http://10.0.0.2:9999", "http://10.0.0.3:9999", "http://10.0.0.4:9999"}
 	for _, a := range addrs {
 		if err := st.Register(ctx, "billing", a, time.Minute); err != nil {
 			t.Fatal(err)
@@ -288,7 +306,7 @@ func TestAppRoundOnOneTickIsEven(t *testing.T) {
 		counts[l.ExecutorAddress]++
 	}
 	for _, a := range addrs {
-		if counts[a] != n/len(addrs) {
+		if counts[strings.TrimRight(a, "/")] != n/len(addrs) {
 			t.Fatalf("spread %v", counts)
 		}
 	}
@@ -298,19 +316,19 @@ func TestFailoverSkipsDeadBeat(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteFailover, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	ex.fail["http://10.0.0.1:9999/"] = true
+	ex.fail["http://10.0.0.1:9999"] = true
 	jobs, _ := repo.ListEnabledJobs(ctx)
 	res, err := sched.Fire(ctx, jobs[0], time.Now(), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Log.ExecutorAddress != "http://10.0.0.2:9999/" || res.Log.TriggerCode != 200 {
+	if res.Log.ExecutorAddress != "http://10.0.0.2:9999" || res.Log.TriggerCode != 200 {
 		t.Fatalf("%+v", res.Log)
 	}
 }
@@ -319,7 +337,7 @@ func TestCallbackUpdatesHandle(t *testing.T) {
 	sched, repo, _, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	jobs, _ := repo.ListEnabledJobs(ctx)
@@ -369,7 +387,7 @@ func TestCronParseIsCachedUntilTheJobChanges(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	midnight := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -407,7 +425,7 @@ func TestRunKeepsSchedulingWhileAFireIsSlow(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	release := make(chan struct{})
@@ -440,7 +458,7 @@ func TestDrainWaitsAndRejectsNewFires(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	entered := make(chan struct{})
@@ -485,7 +503,7 @@ func TestDrainCancelsInflightWhenTheTimeoutExpires(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	entered := make(chan struct{}, 1)
@@ -515,7 +533,7 @@ func TestEnqueueShedsWhenTheQueueIsFull(t *testing.T) {
 	sched, repo, ex, st := harnessSized(t, nil, 1, 1)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	jobs, err := repo.ListEnabledJobs(ctx)
@@ -584,22 +602,22 @@ func TestFailoverRetryDoesNotRehitFailedNode(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	jobs := seed(t, repo, 1, job.RouteFailover, "0 0 0 * * ?")
-	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/"} {
+	for _, addr := range []string{"http://10.0.0.1:9999", "http://10.0.0.2:9999"} {
 		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ex.runFail["http://10.0.0.1:9999/"] = true
+	ex.runFail["http://10.0.0.1:9999"] = true
 	j := jobs[0]
 	j.FailRetryCount = 1
 	res, err := sched.Fire(ctx, j, time.Now(), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Log.ExecutorAddress != "http://10.0.0.2:9999/" || res.Log.TriggerCode != xxl.CodeSuccess {
+	if res.Log.ExecutorAddress != "http://10.0.0.2:9999" || res.Log.TriggerCode != xxl.CodeSuccess {
 		t.Fatalf("%+v", res.Log)
 	}
-	if strings.Join(ex.beats, ",") != "http://10.0.0.1:9999/,http://10.0.0.2:9999/" {
+	if strings.Join(ex.beats, ",") != "http://10.0.0.1:9999,http://10.0.0.2:9999" {
 		t.Fatalf("beats %v", ex.beats)
 	}
 }
@@ -608,22 +626,22 @@ func TestBusyoverRetryDoesNotRehitFailedRun(t *testing.T) {
 	sched, repo, ex, st := harness(t, nil)
 	ctx := context.Background()
 	jobs := seed(t, repo, 1, job.RouteBusyover, "0 0 0 * * ?")
-	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/"} {
+	for _, addr := range []string{"http://10.0.0.1:9999", "http://10.0.0.2:9999"} {
 		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
 			t.Fatal(err)
 		}
 	}
-	ex.runFail["http://10.0.0.1:9999/"] = true
+	ex.runFail["http://10.0.0.1:9999"] = true
 	j := jobs[0]
 	j.FailRetryCount = 1
 	res, err := sched.Fire(ctx, j, time.Now(), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Log.ExecutorAddress != "http://10.0.0.2:9999/" || res.Log.TriggerCode != xxl.CodeSuccess {
+	if res.Log.ExecutorAddress != "http://10.0.0.2:9999" || res.Log.TriggerCode != xxl.CodeSuccess {
 		t.Fatalf("%+v", res.Log)
 	}
-	if strings.Join(ex.idles, ",") != "http://10.0.0.1:9999/,http://10.0.0.2:9999/" {
+	if strings.Join(ex.idles, ",") != "http://10.0.0.1:9999,http://10.0.0.2:9999" {
 		t.Fatalf("idle probes %v", ex.idles)
 	}
 }
@@ -632,7 +650,7 @@ func TestCallbackRefusesTerminalHandle(t *testing.T) {
 	sched, repo, _, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	jobs, _ := repo.ListEnabledJobs(ctx)
@@ -661,7 +679,7 @@ func TestMixedTerminalCallbackKeepsTheNewResult(t *testing.T) {
 	sched, repo, _, st := harness(t, nil)
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	jobs, _ := repo.ListEnabledJobs(ctx)
@@ -707,7 +725,7 @@ func TestLogLineDoesNotRepeatInstance(t *testing.T) {
 	sched, repo, _, st := harness(t, denyLock{})
 	ctx := context.Background()
 	jobs := seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
-	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
@@ -718,5 +736,145 @@ func TestLogLineDoesNotRepeatInstance(t *testing.T) {
 	line := buf.String()
 	if strings.Count(line, `"instance"`) != 1 {
 		t.Fatalf("instance keys: %s", line)
+	}
+}
+
+type captureAlerts struct {
+	mu     sync.Mutex
+	events []alert.Event
+}
+
+func (c *captureAlerts) Notify(ev alert.Event) {
+	c.mu.Lock()
+	c.events = append(c.events, ev)
+	c.mu.Unlock()
+}
+
+func (c *captureAlerts) len() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.events)
+}
+
+func TestPerAppTriggerPathAndAttempt(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteFailover, "0 0 0 * * ?")
+	app, err := repo.GetApp(ctx, "billing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.TriggerPath = "/trigger"
+	if _, err := repo.UpdateApp(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	jobs[0].FailRetryCount = 1
+	jobs[0].Author = "ada"
+	jobs[0].AlarmEmail = "ada@example.com"
+	if _, err := repo.UpdateJob(ctx, jobs[0]); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.1:9999", "http://10.0.0.2:9999"} {
+		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.Addresses(ctx, "billing"); err != nil || len(got) != 2 {
+		t.Fatalf("collapsed registry %v %v", got, err)
+	}
+	ex.runFail["http://10.0.0.1:9999"] = true
+	alerts := &captureAlerts{}
+	sched.alerts = alerts
+	res, err := sched.Fire(ctx, jobs[0], time.Now(), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Log.Attempt != 2 || res.Log.TriggerCode != xxl.CodeSuccess {
+		t.Fatalf("%+v", res.Log)
+	}
+	if len(ex.paths) == 0 || ex.paths[0] != "/trigger" {
+		t.Fatalf("paths %v", ex.paths)
+	}
+	if alerts.len() != 0 {
+		t.Fatal("success should not alert")
+	}
+	ex.runFail["http://10.0.0.2:9999"] = true
+	res, err = sched.Fire(ctx, jobs[0], time.Now().Add(time.Millisecond), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Log.TriggerCode != xxl.CodeFail || alerts.len() != 1 {
+		t.Fatalf("code %d alerts %d", res.Log.TriggerCode, alerts.len())
+	}
+	ev := alerts.events[0]
+	if ev.JobID != jobs[0].ID || ev.AlarmEmail != "ada@example.com" || ev.Author != "ada" || ev.Code < 500 || ev.LogID == 0 {
+		t.Fatalf("%+v", ev)
+	}
+}
+
+func TestLockConflictDoesNotAlert(t *testing.T) {
+	sched, repo, _, st := harness(t, denyLock{})
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	alerts := &captureAlerts{}
+	sched.alerts = alerts
+	res, err := sched.Fire(ctx, jobs[0], time.Now(), false, nil)
+	if err != nil || !res.Skipped || res.Reason != "lock" || alerts.len() != 0 {
+		t.Fatalf("%+v %v alerts %d", res, err, alerts.len())
+	}
+}
+
+func TestCallbackAndTimeoutAlert(t *testing.T) {
+	sched, repo, _, _ := harness(t, nil)
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	jobs[0].Author = "ada"
+	jobs[0].AlarmEmail = "ada@example.com"
+	if _, err := repo.UpdateJob(ctx, jobs[0]); err != nil {
+		t.Fatal(err)
+	}
+	alerts := &captureAlerts{}
+	sched.alerts = alerts
+	okRow, err := repo.InsertLog(ctx, store.JobLog{JobID: jobs[0].ID, AppName: "billing", TriggerTime: time.Now(), TriggerTimeMs: 1, TriggerCode: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.OnCallback(ctx, []xxl.HandleCallback{{LogID: okRow.ID, HandleCode: 200, HandleMsg: "done"}}); err != nil {
+		t.Fatal(err)
+	}
+	if alerts.len() != 0 {
+		t.Fatal("success callback alerted")
+	}
+	badRow, err := repo.InsertLog(ctx, store.JobLog{JobID: jobs[0].ID, AppName: "billing", TriggerTime: time.Now(), TriggerTimeMs: 2, TriggerCode: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.OnCallback(ctx, []xxl.HandleCallback{{LogID: badRow.ID, HandleCode: 500, HandleMsg: "boom"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if _, err := repo.InsertLog(ctx, store.JobLog{
+		JobID: jobs[0].ID, AppName: "billing", TriggerTime: old, TriggerTimeMs: 3,
+		TriggerCode: 200, ExecutorTimeout: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sched.SweepOnce(ctx)
+	foundFail, foundTimeout := false, false
+	alerts.mu.Lock()
+	for _, ev := range alerts.events {
+		if ev.Code == 500 && ev.LogID == badRow.ID && ev.AlarmEmail == "ada@example.com" {
+			foundFail = true
+		}
+		if ev.Code == 502 && ev.Msg == "execution timeout" {
+			foundTimeout = true
+		}
+	}
+	alerts.mu.Unlock()
+	if !foundFail || !foundTimeout {
+		t.Fatalf("alerts %+v", alerts.events)
 	}
 }

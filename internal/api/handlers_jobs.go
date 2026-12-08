@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,6 +26,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := readJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	limited, err := s.limitLogin(r, body.Username)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "login unavailable")
+		return
+	}
+	if limited {
+		writeErr(w, http.StatusTooManyRequests, "too many login attempts")
 		return
 	}
 	token, exp, role, err := s.authn.Login(r.Context(), body.Username, body.Password)
@@ -51,6 +61,7 @@ func (s *Server) system(w http.ResponseWriter, r *http.Request) {
 		"timezone":            loc.String(),
 		"xxlPrefix":           s.cfg.XXLPrefix,
 		"triggerPath":         s.cfg.TriggerPath,
+		"alertWebhook":        s.cfg.AlertWebhookURL != "",
 		"registryTTLSeconds":  int(s.cfg.RegistryTTL / time.Second),
 		"lockTTLSeconds":      int(s.cfg.TriggerLockTTL / time.Second),
 		"k8sEnabled":          s.cfg.K8sEnabled,
@@ -152,6 +163,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "app.create", out.AppName)
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -185,6 +197,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "app.update", out.AppName)
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -194,7 +207,7 @@ func (s *Server) allowManualEdit(w http.ResponseWriter, r *http.Request, prev *s
 	if next.AddressType != job.AddressManual {
 		return true
 	}
-	if prev != nil && prev.AddressType == job.AddressManual && prev.AddressList == next.AddressList {
+	if prev != nil && prev.AddressType == job.AddressManual && strings.Join(job.ManualAddresses(prev.AddressList), ",") == next.AddressList {
 		return true
 	}
 	claims, ok := userFrom(r.Context())
@@ -215,10 +228,12 @@ func (s *Server) allowManualEdit(w http.ResponseWriter, r *http.Request, prev *s
 }
 
 func (s *Server) deleteApp(w http.ResponseWriter, r *http.Request) {
-	if err := s.repo.DeleteApp(r.Context(), chi.URLParam(r, "name")); err != nil {
+	name := chi.URLParam(r, "name")
+	if err := s.repo.DeleteApp(r.Context(), name); err != nil {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "app.delete", name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -290,6 +305,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "job.create", strconv.FormatInt(out.ID, 10))
 	writeJSON(w, http.StatusCreated, out)
 }
 
@@ -313,6 +329,7 @@ func (s *Server) updateJob(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "job.update", strconv.FormatInt(out.ID, 10))
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -325,6 +342,7 @@ func (s *Server) deleteJob(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "job.delete", strconv.FormatInt(id, 10))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -343,6 +361,11 @@ func (s *Server) enableJob(enabled bool) http.HandlerFunc {
 			s.mapStore(w, err)
 			return
 		}
+		action := "job.disable"
+		if enabled {
+			action = "job.enable"
+		}
+		s.audit(r, action, strconv.FormatInt(id, 10))
 		writeJSON(w, http.StatusOK, j)
 	}
 }
@@ -368,6 +391,7 @@ func (s *Server) triggerJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "fire slot already taken ("+res.Reason+")")
 		return
 	}
+	s.audit(r, "job.trigger", strconv.FormatInt(id, 10))
 	writeJSON(w, http.StatusOK, res.Log)
 }
 
@@ -439,6 +463,7 @@ func (s *Server) killLog(w http.ResponseWriter, r *http.Request) {
 		s.writeProxyErr(w, err)
 		return
 	}
+	s.audit(r, "log.kill", strconv.FormatInt(id, 10))
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "message": msg})
 }
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +25,22 @@ type Claims struct {
 	Sub  string `json:"sub"`
 	Role string `json:"role"`
 	Exp  int64  `json:"exp"`
+}
+
+// compareHash is bcrypt.CompareHashAndPassword. Tests replace it to prove a
+// missing account still pays for a hash comparison.
+var compareHash = bcrypt.CompareHashAndPassword
+
+// dummyHash is a real bcrypt hash so a missing username takes the same work
+// as a wrong password. It is not a credential.
+var dummyHash []byte
+
+func init() {
+	hash, err := bcrypt.GenerateFromPassword([]byte("roundjob-login-dummy"), bcrypt.DefaultCost)
+	if err != nil {
+		panic(err)
+	}
+	dummyHash = hash
 }
 
 // Authenticator issues and checks bearer tokens.
@@ -46,11 +63,12 @@ func (a *Authenticator) Login(ctx context.Context, username, password string) (t
 	user, err := a.repo.GetUser(ctx, username)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			_ = compareHash(dummyHash, []byte(password))
 			return "", time.Time{}, "", fmt.Errorf("invalid username or password")
 		}
 		return "", time.Time{}, "", err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
+	if compareHash([]byte(user.PasswordHash), []byte(password)) != nil {
 		return "", time.Time{}, "", fmt.Errorf("invalid username or password")
 	}
 	exp = time.Now().Add(a.ttl)
@@ -114,6 +132,48 @@ func Parse(secret []byte, token string) (Claims, error) {
 		return Claims{}, fmt.Errorf("invalid token")
 	}
 	return c, nil
+}
+
+// ValidRole reports whether role is one of the console roles.
+func ValidRole(role string) bool {
+	switch role {
+	case "ADMIN", "OPERATOR", "VIEWER":
+		return true
+	default:
+		return false
+	}
+}
+
+var usernameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
+
+// NormalizeUsername trims and checks the console login name.
+func NormalizeUsername(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if !usernameRe.MatchString(name) {
+		return "", fmt.Errorf("username must match %s", usernameRe.String())
+	}
+	return name, nil
+}
+
+// HashPassword checks the length and returns a bcrypt hash.
+// bcrypt only uses the first 72 bytes, so longer passwords are rejected.
+func HashPassword(password string) (string, error) {
+	if len(password) < 8 || len(password) > 72 {
+		return "", fmt.Errorf("password must be 8 to 72 bytes")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+// CheckPassword reports whether password matches hash.
+func CheckPassword(hash, password string) error {
+	if compareHash([]byte(hash), []byte(password)) != nil {
+		return fmt.Errorf("invalid username or password")
+	}
+	return nil
 }
 
 // Bootstrap creates the first admin when the user table is empty.

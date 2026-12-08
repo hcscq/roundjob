@@ -32,7 +32,7 @@ func TestClientSendsAppNameAndReadsData(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := NewClient("roundjob-dev-token", "/trigger", time.Second)
-	code, msg, err := c.Run(context.Background(), srv.URL, "core-executor", TriggerParam{
+	code, msg, err := c.Run(context.Background(), srv.URL, "core-executor", "", TriggerParam{
 		JobID: 7, ExecutorHandler: "demoJobHandler", ExecutorParams: "hello-core",
 		ExecutorBlockStrategy: "SERIAL_EXECUTION", GlueType: "BEAN",
 		LogID: 11, LogDateTime: 1700000000000, BroadcastTotal: 1,
@@ -45,6 +45,12 @@ func TestClientSendsAppNameAndReadsData(t *testing.T) {
 	}
 	if !strings.Contains(gotBody, `"glueType":"BEAN"`) || !strings.Contains(gotBody, `"logDateTime":1700000000000`) {
 		t.Fatalf("trigger body %s", gotBody)
+	}
+	if _, _, err := c.Run(context.Background(), srv.URL, "core-executor", "/custom", TriggerParam{JobID: 8}); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/custom" {
+		t.Fatalf("override path %s", gotPath)
 	}
 
 	// Only the 2.x spelling is set. The client must also send logDateTime or
@@ -111,7 +117,7 @@ func TestClientDoesNotSendTokenToDeniedAddress(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	c := NewClient("sekret", "/run", time.Second)
-	if _, _, err := c.Run(context.Background(), "http://169.254.169.254/latest/meta-data/", "app", TriggerParam{}); err == nil {
+	if _, _, err := c.Run(context.Background(), "http://169.254.169.254/latest/meta-data/", "app", "", TriggerParam{}); err == nil {
 		t.Fatal("metadata address was accepted")
 	}
 	if hit != 0 {
@@ -123,7 +129,7 @@ func TestClientDoesNotSendTokenToDeniedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.SetAddressPolicy(p)
-	if _, _, err := c.Run(context.Background(), srv.URL, "app", TriggerParam{JobID: 1}); err == nil || hit != 0 {
+	if _, _, err := c.Run(context.Background(), srv.URL, "app", "", TriggerParam{JobID: 1}); err == nil || hit != 0 {
 		t.Fatalf("loopback dialed: err=%v hits=%d", err, hit)
 	}
 
@@ -131,7 +137,7 @@ func TestClientDoesNotSendTokenToDeniedAddress(t *testing.T) {
 		return []net.IP{net.ParseIP("169.254.169.254")}, nil
 	}
 	c.SetAddressPolicy(p)
-	if _, _, err := c.Run(context.Background(), "http://evil.test:9999/", "app", TriggerParam{}); err == nil || hit != 0 {
+	if _, _, err := c.Run(context.Background(), "http://evil.test:9999/", "app", "/run", TriggerParam{}); err == nil || hit != 0 {
 		t.Fatalf("dns rebinding dialed: err=%v hits=%d", err, hit)
 	}
 }

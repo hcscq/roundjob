@@ -11,6 +11,24 @@ import (
 	"github.com/roundjob/roundjob/internal/store/mem"
 )
 
+func TestLoginMissingUserStillComparesHash(t *testing.T) {
+	calls := 0
+	orig := compareHash
+	compareHash = func(hashed, password []byte) error {
+		calls++
+		if string(hashed) != string(dummyHash) {
+			t.Fatalf("missing user did not use the dummy hash")
+		}
+		return orig(hashed, password)
+	}
+	t.Cleanup(func() { compareHash = orig })
+	a := New(mem.New(), "session-secret-value", time.Hour)
+	_, _, _, err := a.Login(context.Background(), "nobody", "whatever-password")
+	if err == nil || calls != 1 {
+		t.Fatalf("err %v calls %d", err, calls)
+	}
+}
+
 func TestSignAndParse(t *testing.T) {
 	secret := []byte("session-secret-value")
 	exp := time.Now().Add(time.Hour)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/roundjob/roundjob/internal/alert"
 	"github.com/roundjob/roundjob/internal/api"
 	"github.com/roundjob/roundjob/internal/auth"
 	"github.com/roundjob/roundjob/internal/config"
@@ -88,8 +89,17 @@ func main() {
 		os.Exit(1)
 	}
 	exec.SetAddressPolicy(addrPolicy)
+	var alerter scheduler.Alerter
+	if cfg.AlertWebhookURL != "" {
+		hook, err := alert.New(cfg.AlertWebhookURL, cfg.AlertWebhookTimeout, addrPolicy, logger)
+		if err != nil {
+			logger.Error("alert webhook", "err", err)
+			os.Exit(1)
+		}
+		alerter = hook
+	}
 	sched := scheduler.New(scheduler.Options{
-		Repo: repo, Locks: state, Cursors: state, Directory: state, Exec: exec,
+		Repo: repo, Locks: state, Cursors: state, Directory: state, Exec: exec, Alerts: alerter,
 		Metrics: met, Logger: logger, Location: loc, LockTTL: cfg.TriggerLockTTL, InstanceID: cfg.InstanceID,
 		LogRetention: cfg.LogRetention,
 	})
