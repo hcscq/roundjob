@@ -34,4 +34,38 @@ func TestRBACTemplateGrantsCronJobManagement(t *testing.T) {
 			t.Fatalf("verb line grants too much: %s", trim)
 		}
 	}
+	if !strings.Contains(text, "hasKey $seen") {
+		t.Fatal("namespace list is not deduped")
+	}
+}
+
+func TestChartShutdownAndSecret(t *testing.T) {
+	dep, err := os.ReadFile("templates/deployment.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(dep)
+	for _, needle := range []string{
+		"terminationGracePeriodSeconds",
+		"failureThreshold: 1",
+		"roundjob.secretName",
+	} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("deployment missing %s", needle)
+		}
+	}
+	secret, err := os.ReadFile("templates/secret.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(secret), "existingSecret") {
+		t.Fatal("secret template always renders a Secret")
+	}
+	values, err := os.ReadFile("values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(values), "terminationGracePeriodSeconds: 45") || !strings.Contains(string(values), "existingSecret:") {
+		t.Fatal("values missing grace period or existingSecret")
+	}
 }

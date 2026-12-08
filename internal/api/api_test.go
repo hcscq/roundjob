@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,13 +45,14 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	repo := mem.New()
 	st := redisstate.New(rdb, 2*time.Second)
+	kubeDir := t.TempDir()
 	cfg := config.Config{
 		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
 		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
 		RegistryTTL: 2 * time.Second, TriggerLockTTL: time.Minute,
 		ExecutorHTTPTimeout: 2 * time.Second, Timezone: "UTC",
 		K8sEnabled: true, InstanceID: "api-test",
-		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: "/var/run/roundjob",
+		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: kubeDir,
 		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -171,14 +173,15 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 		t.Fatalf("viewer write status %d", status)
 	}
 
+	kubeconfig := filepath.Join(kubeDir, "kubeconfig")
 	status, _ = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
-		"name": "dev", "kubeconfigPath": "/var/run/roundjob/kubeconfig", "namespaceAllowlist": "jobs", "token": "super-secret",
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "jobs", "token": "super-secret",
 	})
 	if status != http.StatusBadRequest {
 		t.Fatalf("secret should be rejected, got %d", status)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
-		"name": "dev", "kubeconfigPath": "/var/run/roundjob/kubeconfig", "namespaceAllowlist": "jobs",
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "jobs",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("cluster %d %s", status, raw)
@@ -503,13 +506,13 @@ current-context: c
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
 		"name": "dev", "kubeconfigPath": kubeconfig, "apiServer": "https://evil.example", "namespaceAllowlist": "jobs",
 	})
-	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("legitimate")) || bytes.Contains(raw, []byte("secret-token")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("legitimate")) || bytes.Contains(raw, []byte("secret-token")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("apiServer retarget %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
 		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "*",
 	})
-	if status != http.StatusCreated || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusCreated || bytes.Contains(raw, []byte("kubeconfigPath")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("create leaked path %d %s", status, raw)
 	}
 	var created struct {
@@ -523,13 +526,13 @@ current-context: c
 		t.Fatalf("star was not capped: %+v", created)
 	}
 	status, raw = do(t, http.MethodGet, admin.URL+"/k8s/clusters", viewer, nil)
-	if status != http.StatusOK || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusOK || bytes.Contains(raw, []byte("kubeconfigPath")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("viewer list %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/clusters/dev", token, map[string]any{
 		"namespaceAllowlist": "jobs", "kubeconfigPath": "",
 	})
-	if status != http.StatusOK || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusOK || containsPath(raw, kubeconfig) {
 		t.Fatalf("update %d %s", status, raw)
 	}
 	stored, err := repo.GetClusterByName(context.Background(), "dev")
@@ -552,6 +555,12 @@ current-context: c
 	})
 	if status != http.StatusForbidden {
 		t.Fatalf("operator manual %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", op, map[string]any{
+		"appName": "sneak", "title": "Sneak", "addressType": 1, "addressList": "http://169.254.169.254/",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("operator dirty manual %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
 		"appName": "manual", "title": "Manual", "addressType": 1, "addressList": "http://169.254.169.254/latest/meta-data/",
@@ -620,6 +629,200 @@ current-context: c
 	if status != http.StatusBadGateway || bytes.Contains(raw, []byte("secret-kubeconfig")) || bytes.Contains(raw, []byte("/var/run/roundjob")) {
 		t.Fatalf("k8s error leaked a path %d %s", status, raw)
 	}
+}
+
+func TestReadyzFailsWhileDraining(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	srv := New(Dependencies{
+		Config:  config.Config{XXLPrefix: "/xxl-job-admin", InstanceID: "t"},
+		Repo:    mem.New(),
+		State:   redisstate.New(rdb, time.Minute),
+		Metrics: metrics.New(),
+		XXL:     &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	status := func(path string) int {
+		t.Helper()
+		res, err := http.Get(admin.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+	if status("/readyz") != http.StatusOK || status("/healthz") != http.StatusOK {
+		t.Fatal("probes should pass before shutdown")
+	}
+	srv.SetDraining()
+	if status("/readyz") != http.StatusServiceUnavailable {
+		t.Fatal("readyz should fail while draining")
+	}
+	if status("/healthz") != http.StatusOK {
+		t.Fatal("healthz stays up during drain")
+	}
+	res, err := http.Get(admin.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	for k, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+	} {
+		if res.Header.Get(k) != want {
+			t.Fatalf("header %s = %q", k, res.Header.Get(k))
+		}
+	}
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("csp %q", res.Header.Get("Content-Security-Policy"))
+	}
+}
+
+func TestListQueryAndLogProxy(t *testing.T) {
+	repo := mem.New()
+	cfg := config.Config{
+		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
+		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
+		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
+		ExecutorHTTPTimeout: time.Second, Timezone: "UTC", InstanceID: "api-test",
+		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	exec := &proxyExec{killCode: xxl.CodeSuccess, killMsg: "killed", log: xxl.LogResult{LogContent: "line"}}
+	sched := scheduler.New(scheduler.Options{
+		Repo: repo, Exec: exec, Logger: logger, Location: time.UTC, Parallel: 1, Queue: 1,
+	})
+	srv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: repo, Sched: sched, Metrics: metrics.New(),
+		Auth: auth.New(repo, secret, time.Hour), XXL: &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+
+	status, raw := do(t, http.MethodGet, admin.URL+"/api/jobs?page=0&pageSize=500", token, nil)
+	var page struct {
+		Page     int `json:"page"`
+		PageSize int `json:"pageSize"`
+	}
+	if status != http.StatusOK || json.Unmarshal(raw, &page) != nil || page.Page != 1 || page.PageSize != 100 {
+		t.Fatalf("normalized jobs page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/jobs?page=abc", token, nil); status != http.StatusBadRequest {
+		t.Fatalf("bad page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?page=2&pageSize=5", token, nil); status != http.StatusOK || json.Unmarshal(raw, &page) != nil || page.Page != 2 || page.PageSize != 5 {
+		t.Fatalf("logs page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?triggerCode=nope", token, nil); status != http.StatusBadRequest || !bytes.Contains(raw, []byte("invalid triggerCode")) {
+		t.Fatalf("bad triggerCode %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?handleCode=zz", token, nil); status != http.StatusBadRequest || !bytes.Contains(raw, []byte("invalid handleCode")) {
+		t.Fatalf("bad handleCode %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?handleCode=0", token, nil); status != http.StatusOK {
+		t.Fatalf("handleCode 0 %d %s", status, raw)
+	}
+
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/99/executor-log", token, nil); status != http.StatusNotFound {
+		t.Fatalf("missing executor log %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/99/kill", token, map[string]any{}); status != http.StatusNotFound {
+		t.Fatalf("missing kill %d %s", status, raw)
+	}
+	row, err := repo.InsertLog(context.Background(), store.JobLog{JobID: 1, AppName: "billing", TriggerTime: time.Unix(10, 0).UTC(), TriggerTimeMs: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusConflict {
+		t.Fatalf("executor log without address %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusConflict {
+		t.Fatalf("kill without address %d %s", status, raw)
+	}
+	if err := repo.UpdateTriggerResult(context.Background(), row.ID, "http://10.0.0.9:9999/", 200, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	exec.setErr(fmt.Errorf("dial tcp 10.0.0.9:9999: connection refused"))
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusBadGateway || bytes.Contains(raw, []byte("10.0.0.9")) {
+		t.Fatalf("executor log dial %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusBadGateway || bytes.Contains(raw, []byte("10.0.0.9")) {
+		t.Fatalf("kill dial %d %s", status, raw)
+	}
+	exec.setErr(nil)
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusOK || !bytes.Contains(raw, []byte("line")) {
+		t.Fatalf("executor log %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusOK || !bytes.Contains(raw, []byte(`"code":200`)) {
+		t.Fatalf("kill %d %s", status, raw)
+	}
+}
+
+type proxyExec struct {
+	mu       sync.Mutex
+	killCode int
+	killMsg  string
+	err      error
+	log      xxl.LogResult
+}
+
+func (p *proxyExec) setErr(err error) {
+	p.mu.Lock()
+	p.err = err
+	p.mu.Unlock()
+}
+
+func (p *proxyExec) snapshot() (int, string, error, xxl.LogResult) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.killCode, p.killMsg, p.err, p.log
+}
+
+func (p *proxyExec) Beat(context.Context, string, string) error { return nil }
+func (p *proxyExec) IdleBeat(context.Context, string, string, int64) (int, string, error) {
+	return xxl.CodeSuccess, "", nil
+}
+func (p *proxyExec) Run(context.Context, string, string, xxl.TriggerParam) (int, string, error) {
+	return xxl.CodeSuccess, "", nil
+}
+func (p *proxyExec) Kill(context.Context, string, string, int64) (int, string, error) {
+	code, msg, err, _ := p.snapshot()
+	if err != nil {
+		return 0, "", err
+	}
+	return code, msg, nil
+}
+func (p *proxyExec) FetchLog(context.Context, string, string, xxl.LogParam) (xxl.LogResult, error) {
+	_, _, err, log := p.snapshot()
+	if err != nil {
+		return xxl.LogResult{}, err
+	}
+	return log, nil
+}
+
+// containsPath reports whether raw includes path, including the backslash
+// escaping encoding/json applies on Windows.
+func containsPath(raw []byte, path string) bool {
+	if path == "" {
+		return false
+	}
+	if bytes.Contains(raw, []byte(path)) {
+		return true
+	}
+	quoted, err := json.Marshal(path)
+	if err != nil || len(quoted) < 2 {
+		return false
+	}
+	return bytes.Contains(raw, quoted[1:len(quoted)-1])
 }
 
 func login(t *testing.T, base, user, pass string) string {

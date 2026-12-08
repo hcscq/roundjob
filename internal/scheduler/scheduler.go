@@ -613,6 +613,7 @@ func (s *Scheduler) addresses(ctx context.Context, appName string) ([]string, er
 // is left unchanged. That refusal is xxl.ErrTerminalCallback.
 func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) error {
 	var missing []string
+	var applied []xxl.HandleCallback
 	terminal := false
 	now := time.Now()
 	for _, it := range items {
@@ -629,15 +630,20 @@ func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) 
 		if err != nil {
 			return err
 		}
+		applied = append(applied, it)
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("log item not found: %s", strings.Join(missing, ","))
 	}
 	if terminal {
-		return xxl.ErrTerminalCallback
+		return &xxl.TerminalCallbackError{Applied: applied}
 	}
 	return nil
 }
+
+// ErrNoExecutorAddress is a log that was never dispatched. Kill and the log
+// proxy have no address to call.
+var ErrNoExecutorAddress = errors.New("log has no executor address")
 
 // Kill forwards /kill to the address that ran the log.
 func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) {
@@ -646,7 +652,7 @@ func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) 
 		return 0, "", err
 	}
 	if row.ExecutorAddress == "" {
-		return xxl.CodeFail, "log has no executor address", nil
+		return 0, "", ErrNoExecutorAddress
 	}
 	return s.exec.Kill(ctx, row.ExecutorAddress, row.AppName, row.JobID)
 }
@@ -658,7 +664,7 @@ func (s *Scheduler) ExecutorLog(ctx context.Context, logID int64, fromLineNum in
 		return xxl.LogResult{}, err
 	}
 	if row.ExecutorAddress == "" {
-		return xxl.LogResult{}, fmt.Errorf("log has no executor address")
+		return xxl.LogResult{}, ErrNoExecutorAddress
 	}
 	if fromLineNum <= 0 {
 		fromLineNum = 1
@@ -681,18 +687,21 @@ func (s *Scheduler) observe(result string, started time.Time, timed bool) {
 	}
 }
 
-// clip shortens s to at most n bytes without splitting a UTF-8 sequence.
-// PostgreSQL TEXT rejects invalid UTF-8, which would fail the log write and
-// make an executor retry the callback forever.
+// clip shortens s to at most n bytes of valid UTF-8.
+// Invalid bytes are replaced. A cut never splits a rune. PostgreSQL TEXT
+// rejects invalid UTF-8, which would fail the log write and make an executor
+// retry the callback forever.
 func clip(s string, n int) string {
 	if n <= 0 || s == "" {
 		return ""
 	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	for n > 0 && !utf8.ValidString(s[:n]) {
-		n--
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
 	}
-	return s[:n]
+	return s
 }

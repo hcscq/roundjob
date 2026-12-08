@@ -133,24 +133,44 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 }
 
 func TestMapErrForeignKeyDirection(t *testing.T) {
+	// PostgreSQL 16 sets TableName to the FK table (jobs) for both a missing
+	// parent and a delete that is still referenced. The sentences below are
+	// the zh_CN lc_messages text. Direction uses TableName plus the statement,
+	// never the message.
 	missing := &pgconn.PgError{
-		Code:    "23503",
-		Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`,
-		Detail:  `Key (app_name)=(missing) is not present in table "apps".`,
+		Code:           "23503",
+		TableName:      "jobs",
+		ConstraintName: "jobs_app_name_fkey",
+		Message:        `对表 "jobs" 的插入或更新违反外键约束 "jobs_app_name_fkey"`,
+		Detail:         `键值对 (app_name)=(missing) 没有在表 "apps" 中出现`,
 	}
-	if !errors.Is(mapErr(missing), store.ErrInvalidReference) {
-		t.Fatalf("insert fk: %v", mapErr(missing))
+	if !errors.Is(mapErrOp(missing, fkChildWrite), store.ErrInvalidReference) {
+		t.Fatalf("insert fk: %v", mapErrOp(missing, fkChildWrite))
 	}
 	inUse := &pgconn.PgError{
-		Code:    "23503",
-		Message: `update or delete on table "apps" violates foreign key constraint "jobs_app_name_fkey"`,
-		Detail:  `Key (app_name)=(billing) is still referenced from table "jobs".`,
+		Code:           "23503",
+		TableName:      "jobs",
+		ConstraintName: "jobs_app_name_fkey",
+		Message:        `对表 "apps" 的更新或删除违反外键约束 "jobs_app_name_fkey"`,
+		Detail:         `键值 (app_name)=(billing) 仍然被表 "jobs" 引用`,
 	}
-	if !errors.Is(mapErr(inUse), store.ErrInUse) || errors.Is(mapErr(inUse), store.ErrInvalidReference) {
-		t.Fatalf("delete fk: %v", mapErr(inUse))
+	if got := mapErr(inUse); !errors.Is(got, store.ErrInUse) || errors.Is(got, store.ErrInvalidReference) {
+		t.Fatalf("delete fk: %v", got)
 	}
-	prefixOnly := &pgconn.PgError{Code: "23503", Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`}
-	if !errors.Is(mapErr(prefixOnly), store.ErrInvalidReference) {
-		t.Fatalf("prefix: %v", mapErr(prefixOnly))
+	// The same TableName on a job write is a missing parent even when the
+	// sentence describes a delete. Message text is not the signal.
+	if !errors.Is(mapErrOp(inUse, fkChildWrite), store.ErrInvalidReference) {
+		t.Fatalf("child write ignored TableName: %v", mapErrOp(inUse, fkChildWrite))
+	}
+	englishOnly := &pgconn.PgError{Code: "23503", Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`}
+	if errors.Is(mapErrOp(englishOnly, fkChildWrite), store.ErrInvalidReference) {
+		t.Fatal("english message text was treated as a missing parent")
+	}
+	chineseOnly := &pgconn.PgError{Code: "23503", Message: `对表 "jobs" 的插入或更新违反外键约束 "jobs_app_name_fkey"`, Detail: `键值对 (app_name)=(missing) 没有在表 "apps" 中出现`}
+	if errors.Is(mapErrOp(chineseOnly, fkChildWrite), store.ErrInvalidReference) {
+		t.Fatal("non-english message text was treated as a missing parent")
+	}
+	if errors.Is(mapErr(chineseOnly), store.ErrInvalidReference) {
+		t.Fatal("delete context treated message text as a missing parent")
 	}
 }

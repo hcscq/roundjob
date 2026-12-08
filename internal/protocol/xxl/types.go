@@ -27,6 +27,17 @@ const (
 // The admin HTTP handler still answers code 200 so the executor stops retrying.
 var ErrTerminalCallback = errors.New("log already finished")
 
+// TerminalCallbackError is a batch that left at least one finished log unchanged.
+// Applied are the items stored in that same batch. The handler counts those
+// and still answers 200.
+type TerminalCallbackError struct {
+	Applied []HandleCallback
+}
+
+func (e *TerminalCallbackError) Error() string { return ErrTerminalCallback.Error() }
+
+func (e *TerminalCallbackError) Unwrap() error { return ErrTerminalCallback }
+
 // ReturnT is the common response envelope.
 //
 // 2.x puts the payload in content. xxl-job-core 3.x (com.xxl.tool.response.Response)

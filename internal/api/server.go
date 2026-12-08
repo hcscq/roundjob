@@ -7,12 +7,12 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"sigs.k8s.io/yaml"
 
 	"github.com/roundjob/roundjob/internal/auth"
 	"github.com/roundjob/roundjob/internal/config"
@@ -43,6 +43,7 @@ type Server struct {
 	metrics    *metrics.Metrics
 	authn      *auth.Authenticator
 	xxl        *xxl.Handler
+	draining   atomic.Bool
 }
 
 // Dependencies are the process collaborators.
@@ -87,6 +88,10 @@ func (s *Server) Handler() http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Roundjob-Instance", s.cfg.InstanceID)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+			w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			next.ServeHTTP(w, r)
 		})
 	})
@@ -217,7 +222,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 }
 
+// SetDraining marks the process as leaving the Service. /readyz then returns
+// 503 while in-flight work is still allowed to finish. /healthz stays 200.
+func (s *Server) SetDraining() {
+	s.draining.Store(true)
+}
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.draining.Load() {
+		writeErr(w, http.StatusServiceUnavailable, "draining")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.repo.Ping(ctx); err != nil {
@@ -249,13 +264,8 @@ func (s *Server) openAPIYAML(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) openAPIJSON(w http.ResponseWriter, r *http.Request) {
-	b, err := yaml.YAMLToJSON(openapi.Spec)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "openapi")
-		return
-	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(b)
+	_, _ = w.Write(openapi.SpecJSON)
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {

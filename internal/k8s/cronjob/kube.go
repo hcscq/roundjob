@@ -26,10 +26,11 @@ type Policy struct {
 }
 
 // RealFactory loads a client from an in-cluster service account or a kubeconfig file.
-// It refuses paths outside Policy.KubeconfigDir, follows symlinks and checks them
-// again, and never passes apiServer to clientcmd as a server override. A stored
-// apiServer must match the server already written in the kubeconfig; credentials
-// from that file are not sent to a different host.
+// It refuses paths outside Policy.KubeconfigDir. Symlinks are resolved on both the
+// file and the directory before that check, so an Alpine /var/run -> /run mount
+// still counts as inside the directory, and the resolved file is what client-go
+// opens. apiServer is never a server override: a stored value must match the
+// server already written in the kubeconfig.
 func RealFactory(p Policy) Factory {
 	return func(c store.Cluster) (kubernetes.Interface, error) {
 		cfg, err := LoadConfig(p, c)
@@ -90,12 +91,11 @@ func LoadConfig(p Policy, c store.Cluster) (*rest.Config, error) {
 		return cfg, nil
 	}
 	path := filepath.Clean(strings.TrimSpace(c.KubeconfigPath))
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		if err := KubeconfigAllowed(p.KubeconfigDir, resolved); err != nil {
-			return nil, invalidf("kubeconfig path escapes ROUNDJOB_K8S_KUBECONFIG_DIR")
-		}
+	openPath, err := kubeconfigOpenPath(p.KubeconfigDir, path)
+	if err != nil {
+		return nil, err
 	}
-	cfg, err := clientcmd.BuildConfigFromFlags("", path)
+	cfg, err := clientcmd.BuildConfigFromFlags("", openPath)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +103,26 @@ func LoadConfig(p Policy, c store.Cluster) (*rest.Config, error) {
 		return nil, invalidf("apiServer does not match the server in the kubeconfig")
 	}
 	return cfg, nil
+}
+
+// kubeconfigOpenPath is the file client-go should read.
+// EvalSymlinks turns /var/run into /run and a Secret mount into its data file.
+// The directory is resolved the same way before the containment check, then the
+// resolved file path is returned. A missing file keeps the original path; the
+// lexical check has already run.
+func kubeconfigOpenPath(dir, path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path, nil
+	}
+	resolvedDir, dirErr := filepath.EvalSymlinks(dir)
+	if dirErr != nil {
+		resolvedDir = filepath.Clean(dir)
+	}
+	if err := KubeconfigAllowed(resolvedDir, resolved); err != nil {
+		return "", invalidf("kubeconfig path escapes ROUNDJOB_K8S_KUBECONFIG_DIR")
+	}
+	return resolved, nil
 }
 
 // KubeconfigAllowed reports whether path is a file inside dir.

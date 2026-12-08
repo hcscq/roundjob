@@ -11,8 +11,12 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-chi/chi/v5"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/roundjob/roundjob/internal/job"
+	"github.com/roundjob/roundjob/internal/metrics"
 	"github.com/roundjob/roundjob/internal/redisstate"
 )
 
@@ -63,6 +67,85 @@ func TestTerminalCallbackIsAcknowledged(t *testing.T) {
 	r.ServeHTTP(rec, req)
 	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":200`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`log already finished`)) {
 		t.Fatalf("terminal callback: %s", rec.Body.String())
+	}
+}
+
+type appliedTerminal struct{}
+
+func (appliedTerminal) OnCallback(context.Context, []HandleCallback) error {
+	return &TerminalCallbackError{Applied: []HandleCallback{{LogID: 2, HandleCode: 200, HandleMsg: "done"}}}
+}
+
+func TestMixedTerminalCallbackCountsApplied(t *testing.T) {
+	met := metrics.New()
+	h := &Handler{Token: "sekret", Callback: appliedTerminal{}, Metrics: met}
+	r := chi.NewRouter()
+	r.Route("/xxl-job-admin", func(r chi.Router) {
+		r.Use(h.CheckToken)
+		h.Mount(r)
+	})
+	body := []byte(`[{"logId":1,"logDateTim":1,"handleCode":500,"handleMsg":"late"},{"logId":2,"logDateTim":1,"handleCode":200,"handleMsg":"done"}]`)
+	req := httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/callback", bytes.NewReader(body))
+	req.Header.Set(HeaderAccessToken, "sekret")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":200`)) {
+		t.Fatalf("mixed: %s", rec.Body.String())
+	}
+	if n := counterValue(t, met.CallbackTotal.WithLabelValues("success")); n != 1 {
+		t.Fatalf("success callbacks %v", n)
+	}
+	if n := counterValue(t, met.CallbackTotal.WithLabelValues("failure")); n != 0 {
+		t.Fatalf("failure callbacks %v", n)
+	}
+
+	h.Callback = terminalCB{}
+	req = httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/callback", bytes.NewReader(body))
+	req.Header.Set(HeaderAccessToken, "sekret")
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if n := counterValue(t, met.CallbackTotal.WithLabelValues("success")); n != 1 {
+		t.Fatalf("retry counted a finished log: %v", n)
+	}
+}
+
+func counterValue(t *testing.T, c prometheus.Counter) float64 {
+	t.Helper()
+	var metric dto.Metric
+	if err := c.Write(&metric); err != nil || metric.Counter == nil {
+		t.Fatalf("counter: %v", err)
+	}
+	return metric.Counter.GetValue()
+}
+
+func TestRegistryRejectsDeniedAddress(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	st := redisstate.New(rdb, time.Minute)
+	policy, err := job.ParseAddressPolicy("", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{Registry: st, TTL: time.Minute, Token: "sekret", Addresses: policy}
+	r := chi.NewRouter()
+	r.Route("/xxl-job-admin", func(r chi.Router) {
+		r.Use(h.CheckToken)
+		h.Mount(r)
+	})
+	for _, addr := range []string{"http://169.254.169.254/", "http://127.0.0.1:9999/"} {
+		body := []byte(`{"registryGroup":"EXECUTOR","registryKey":"billing","registryValue":"` + addr + `"}`)
+		req := httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/registry", bytes.NewReader(body))
+		req.Header.Set(HeaderAccessToken, "sekret")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":500`)) {
+			t.Fatalf("%s: %s", addr, rec.Body.String())
+		}
+	}
+	addrs, err := st.Addresses(context.Background(), "billing")
+	if err != nil || len(addrs) != 0 {
+		t.Fatalf("stored %v %v", addrs, err)
 	}
 }
 

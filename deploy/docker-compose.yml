@@ -108,7 +108,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    entrypoint: ["/usr/local/bin/stub-executor"]
+      target: stub-executor
     environment:
       STUB_ADMIN: http://scheduler-1:8080/xxl-job-admin
       STUB_APP: sample-executor
@@ -125,7 +125,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    entrypoint: ["/usr/local/bin/stub-executor"]
+      target: stub-executor
     environment:
       STUB_ADMIN: http://scheduler-1:8080/xxl-job-admin
       STUB_APP: sample-executor

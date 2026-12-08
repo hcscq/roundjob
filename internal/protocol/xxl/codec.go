@@ -25,9 +25,3 @@ func WriteReturn(w http.ResponseWriter, code int, msg string, content any) {
 	// generation of xxl-job-core accepts the envelope.
 	_ = json.NewEncoder(w).Encode(ReturnT{Code: code, Msg: m, Content: raw, Data: raw})
 }
-
-func decodeJSON(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	return dec.Decode(dst)
-}

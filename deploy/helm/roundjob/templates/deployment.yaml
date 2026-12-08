@@ -16,6 +16,8 @@ spec:
       annotations:
         {{- toYaml .Values.podAnnotations | nindent 8 }}
     spec:
+      # shutdownDrain is 30s and HTTP shutdown is another 10s. 45 leaves a margin before SIGKILL.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       serviceAccountName: {{ include "roundjob.serviceAccountName" . }}
       securityContext:
         runAsNonRoot: true
@@ -50,35 +52,35 @@ spec:
             - name: ROUNDJOB_DATABASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "roundjob.fullname" . }}
+                  name: {{ include "roundjob.secretName" . }}
                   key: databaseUrl
             - name: ROUNDJOB_REDIS_ADDR
               value: {{ .Values.config.redisAddr | quote }}
             - name: ROUNDJOB_REDIS_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "roundjob.fullname" . }}
+                  name: {{ include "roundjob.secretName" . }}
                   key: redisPassword
             - name: ROUNDJOB_REDIS_DB
               value: {{ .Values.config.redisDB | quote }}
             - name: ROUNDJOB_ACCESS_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "roundjob.fullname" . }}
+                  name: {{ include "roundjob.secretName" . }}
                   key: accessToken
             - name: ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN
               value: {{ .Values.config.allowEmptyAccessToken | quote }}
             - name: ROUNDJOB_SESSION_SECRET
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "roundjob.fullname" . }}
+                  name: {{ include "roundjob.secretName" . }}
                   key: sessionSecret
             - name: ROUNDJOB_ADMIN_USER
               value: {{ .Values.config.adminUser | quote }}
             - name: ROUNDJOB_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "roundjob.fullname" . }}
+                  name: {{ include "roundjob.secretName" . }}
                   key: adminPassword
             - name: ROUNDJOB_XXL_PREFIX
               value: {{ .Values.config.xxlPrefix | quote }}
@@ -119,6 +121,7 @@ spec:
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10
+            failureThreshold: 1
           livenessProbe:
             httpGet:
               path: /healthz

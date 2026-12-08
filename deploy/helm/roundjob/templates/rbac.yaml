@@ -42,10 +42,12 @@ subjects:
     name: {{ include "roundjob.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- else }}
+{{- $seen := dict }}
 {{- $first := true }}
 {{- range $part := splitList "," $allow }}
 {{- $ns := trim $part }}
-{{- if and $ns (ne $ns "*") }}
+{{- if and $ns (ne $ns "*") (not (hasKey $seen $ns)) }}
+{{- $_ := set $seen $ns "1" }}
 {{- if not $first }}
 ---
 {{- end }}

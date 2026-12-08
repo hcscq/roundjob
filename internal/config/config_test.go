@@ -1,6 +1,7 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -69,17 +70,19 @@ func TestLoadDrainAndRetentionDefaults(t *testing.T) {
 }
 
 func TestExecutorAndKubeconfigDefaults(t *testing.T) {
+	root := t.TempDir()
+	kube := filepath.Join(root, "kubeconfig")
 	t.Setenv("ROUNDJOB_ENV", "production")
 	t.Setenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", "")
-	t.Setenv("ROUNDJOB_K8S_KUBECONFIG", "/var/run/roundjob/kubeconfig")
+	t.Setenv("ROUNDJOB_K8S_KUBECONFIG", kube)
 	t.Setenv("ROUNDJOB_K8S_KUBECONFIG_DIR", "")
 	c := Load()
 	if c.ExecutorAllowLoopback {
 		t.Fatal("production should deny loopback unless the variable is set")
 	}
 	dir, err := c.KubeconfigDirectory()
-	if err != nil || dir != "/var/run/roundjob" {
-		t.Fatalf("dir %q %v", dir, err)
+	if err != nil || dir != root {
+		t.Fatalf("dir %q %v want %q", dir, err, root)
 	}
 	t.Setenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", "true")
 	c = Load()
@@ -127,6 +130,37 @@ func TestInvalidEnvDoesNotSilentlyFallBack(t *testing.T) {
 	c.RedisAddr = "127.0.0.1:6379"
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ROUNDJOB_LOG_LEVEL") {
 		t.Fatalf("log level: %v", err)
+	}
+}
+
+func TestUnknownEnvIsRejected(t *testing.T) {
+	for _, env := range []string{"staging", "prd", "prodution"} {
+		t.Setenv("ROUNDJOB_ENV", env)
+		c := Load()
+		c.DatabaseURL = "postgres://localhost/roundjob"
+		c.RedisAddr = "127.0.0.1:6379"
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "ROUNDJOB_ENV") {
+			t.Fatalf("%s: %v", env, err)
+		}
+		if c.IsProduction() {
+			t.Fatalf("%s was treated as production", env)
+		}
+	}
+	t.Setenv("ROUNDJOB_ENV", "dev")
+	c := Load()
+	if c.Env != "dev" || c.IsProduction() {
+		t.Fatalf("dev %+v", c.Env)
+	}
+	c.DatabaseURL = "postgres://localhost/roundjob"
+	c.RedisAddr = "127.0.0.1:6379"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ROUNDJOB_ENV", "prod")
+	c = Load()
+	if !c.IsProduction() {
+		t.Fatal("prod should be production")
 	}
 }
 

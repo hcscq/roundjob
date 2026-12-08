@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/roundjob/roundjob/internal/job"
 	"github.com/roundjob/roundjob/internal/metrics"
 	"github.com/roundjob/roundjob/internal/redisstate"
+	"github.com/roundjob/roundjob/internal/scheduler"
 	"github.com/roundjob/roundjob/internal/store"
 	"github.com/roundjob/roundjob/internal/version"
 )
@@ -136,12 +138,14 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if !s.allowManualEdit(w, r, nil, a) {
 		return
+	}
+	if a.AddressType == job.AddressManual {
+		if err := s.addrPolicy.CheckManualAddresses(a.AddressList); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	out, err := s.repo.CreateApp(r.Context(), a)
 	if err != nil {
@@ -162,10 +166,6 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	cur, err := s.repo.GetApp(r.Context(), a.AppName)
 	if err != nil {
 		s.mapStore(w, err)
@@ -173,6 +173,12 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowManualEdit(w, r, &cur, a) {
 		return
+	}
+	if a.AddressType == job.AddressManual {
+		if err := s.addrPolicy.CheckManualAddresses(a.AddressList); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	out, err := s.repo.UpdateApp(r.Context(), a)
 	if err != nil {
@@ -244,8 +250,10 @@ func (s *Server) instances(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
-	page := queryInt(r, "page", 1)
-	size := queryInt(r, "pageSize", 20)
+	page, size, ok := listPage(w, r)
+	if !ok {
+		return
+	}
 	items, total, err := s.repo.ListJobs(r.Context(), r.URL.Query().Get("app"), page, size)
 	if err != nil {
 		s.mapStore(w, err)
@@ -364,18 +372,26 @@ func (s *Server) triggerJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listLogs(w http.ResponseWriter, r *http.Request) {
+	page, size, ok := listPage(w, r)
+	if !ok {
+		return
+	}
 	f := store.LogFilter{
 		JobID:    int64(queryInt(r, "jobId", 0)),
 		AppName:  r.URL.Query().Get("app"),
-		Page:     queryInt(r, "page", 1),
-		PageSize: queryInt(r, "pageSize", 20),
+		Page:     page,
+		PageSize: size,
 	}
-	if v := r.URL.Query().Get("triggerCode"); v != "" {
-		n := queryInt(r, "triggerCode", 0)
+	if n, set, err := queryIntOptional(r, "triggerCode"); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid triggerCode")
+		return
+	} else if set {
 		f.TriggerCode = &n
 	}
-	if v := r.URL.Query().Get("handleCode"); v != "" {
-		n := queryInt(r, "handleCode", 0)
+	if n, set, err := queryIntOptional(r, "handleCode"); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid handleCode")
+		return
+	} else if set {
 		f.HandleCode = &n
 	}
 	items, total, err := s.repo.ListLogs(r.Context(), f)
@@ -407,7 +423,7 @@ func (s *Server) executorLog(w http.ResponseWriter, r *http.Request) {
 	from := queryInt(r, "fromLineNum", 1)
 	result, err := s.sched.ExecutorLog(r.Context(), id, from)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		s.writeProxyErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -420,10 +436,25 @@ func (s *Server) killLog(w http.ResponseWriter, r *http.Request) {
 	}
 	code, msg, err := s.sched.Kill(r.Context(), id)
 	if err != nil {
-		s.mapStore(w, err)
+		s.writeProxyErr(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code": code, "message": msg})
+}
+
+// writeProxyErr maps a kill or executor-log failure.
+// A missing log is 404. A log that never reached an executor is 409.
+// A failed call to the executor is 502, without the dial error in the body.
+func (s *Server) writeProxyErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeErr(w, http.StatusNotFound, "not found")
+	case errors.Is(err, scheduler.ErrNoExecutorAddress):
+		writeErr(w, http.StatusConflict, "log has no executor address")
+	default:
+		s.log.Error("executor", "err", err)
+		writeErr(w, http.StatusBadGateway, "executor unavailable")
+	}
 }
 
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {

@@ -3,6 +3,9 @@ package cronjob
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -383,5 +386,95 @@ func TestClusterClientIsCachedUntilForgottenOrUpdated(t *testing.T) {
 	}
 	if builds != 3 {
 		t.Fatalf("update builds %d", builds)
+	}
+}
+
+func TestClusterSigFollowsKubeconfigModTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kube.config")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	c := store.Cluster{KubeconfigPath: path, UpdatedAt: time.Unix(10, 0).UTC()}
+	first := clusterSig(c)
+	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) == first {
+		t.Fatal("kubeconfig mtime did not change the client cache key")
+	}
+	c.InCluster = true
+	inCluster := clusterSig(c)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) != inCluster {
+		t.Fatal("in-cluster cache key followed a file it does not open")
+	}
+}
+
+func TestClusterSigFollowsKubeconfigSize(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kube.config")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fixed := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+	c := store.Cluster{KubeconfigPath: path, UpdatedAt: time.Unix(10, 0).UTC()}
+	first := clusterSig(c)
+	if err := os.WriteFile(path, []byte("abcd"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, fixed, fixed); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) == first {
+		t.Fatal("kubeconfig size did not change the client cache key")
+	}
+}
+
+func TestClusterSigFollowsResolvedSymlink(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string) string {
+		t.Helper()
+		path := filepath.Join(dir, name, "kube.config")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("same"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fixed := time.Unix(1_700_000_000, 0)
+		if err := os.Chtimes(path, fixed, fixed); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	a := write("..2024_01_01")
+	b := write("..2024_02_02")
+	link := filepath.Join(dir, "kube.config")
+	if err := os.Symlink(a, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err.Error())
+		}
+		t.Fatal(err)
+	}
+	c := store.Cluster{KubeconfigPath: link, UpdatedAt: time.Unix(10, 0).UTC()}
+	first := clusterSig(c)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(b, link); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) == first {
+		t.Fatal("kubeconfig ..data retarget did not change the client cache key")
 	}
 }

@@ -1,5 +1,8 @@
 replicaCount: 2
 
+# 30s scheduler drain plus the 10s HTTP shutdown in cmd/scheduler, with a few seconds to spare.
+terminationGracePeriodSeconds: 45
+
 image:
   repository: roundjob
   tag: "0.1.0"
@@ -54,7 +57,9 @@ config:
 
 # Required in production. Do not commit real values.
 # accessToken empty + allowEmptyAccessToken false makes the process refuse to start.
+# existingSecret names a Secret created outside this chart. The chart then does not render one.
 secret:
+  existingSecret: ""
   databaseUrl: ""
   redisPassword: ""
   accessToken: ""
