@@ -35,6 +35,9 @@ type Handler struct {
 	Token    string
 	Callback Callbacks
 	Metrics  *metrics.Metrics
+	// Addresses is the process dial policy. Registry rejects a value that
+	// would not be dialed. The zero value still rejects link-local and metadata.
+	Addresses job.AddressPolicy
 }
 
 // Mount registers /api/registry, /api/registryRemove, and /api/callback
@@ -75,6 +78,10 @@ func (h *Handler) registry(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := job.ValidateAddress(p.RegistryValue); err != nil {
 		WriteReturn(w, CodeFail, err.Error(), nil)
+		return
+	}
+	if err := h.Addresses.CheckURL(p.RegistryValue); err != nil {
+		WriteReturn(w, CodeFail, "invalid registry address", nil)
 		return
 	}
 	if err := h.Registry.Register(r.Context(), p.RegistryKey, p.RegistryValue, h.TTL); err != nil {
@@ -123,7 +130,16 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.Callback.OnCallback(r.Context(), items); err != nil {
 		if errors.Is(err, ErrTerminalCallback) {
-			// The row was not overwritten. Acknowledge so the executor does not retry forever.
+			// Rows in Applied were stored. A finished log was left unchanged.
+			// Acknowledge so the executor does not retry the batch forever.
+			if h.Metrics != nil {
+				var term *TerminalCallbackError
+				if errors.As(err, &term) {
+					for _, it := range term.Applied {
+						h.Metrics.ObserveCallback(it.HandleCode)
+					}
+				}
+			}
 			WriteReturn(w, CodeSuccess, "log already finished", nil)
 			return
 		}

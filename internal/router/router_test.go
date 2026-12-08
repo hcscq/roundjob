@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -242,6 +243,21 @@ func TestBusyoverCancelBetweenProbes(t *testing.T) {
 	}
 	if !containsAll(trace, "http://a/", "down") {
 		t.Fatalf("trace %s", trace)
+	}
+}
+
+func TestOneLineKeepsUTF8(t *testing.T) {
+	long := strings.Repeat("你", 80) + "\n尾"
+	out := oneLine(long)
+	if !utf8.ValidString(out) || len(out) > 200 || strings.Contains(out, "\n") {
+		t.Fatalf("len=%d valid=%v %q", len(out), utf8.ValidString(out), out)
+	}
+	if !strings.HasPrefix(out, "你") || strings.ContainsRune(out, utf8.RuneError) {
+		t.Fatalf("cut a character: %q", out)
+	}
+	dirty := oneLine("ok\xff尾")
+	if !utf8.ValidString(dirty) || !strings.Contains(dirty, "ok") || !strings.Contains(dirty, "尾") {
+		t.Fatalf("invalid bytes: %q", dirty)
 	}
 }
 

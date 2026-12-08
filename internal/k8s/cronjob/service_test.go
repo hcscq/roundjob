@@ -3,6 +3,8 @@ package cronjob
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -383,5 +385,33 @@ func TestClusterClientIsCachedUntilForgottenOrUpdated(t *testing.T) {
 	}
 	if builds != 3 {
 		t.Fatalf("update builds %d", builds)
+	}
+}
+
+func TestClusterSigFollowsKubeconfigModTime(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kube.config")
+	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	c := store.Cluster{KubeconfigPath: path, UpdatedAt: time.Unix(10, 0).UTC()}
+	first := clusterSig(c)
+	if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) == first {
+		t.Fatal("kubeconfig mtime did not change the client cache key")
+	}
+	c.InCluster = true
+	inCluster := clusterSig(c)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if clusterSig(c) != inCluster {
+		t.Fatal("in-cluster cache key followed a file it does not open")
 	}
 }

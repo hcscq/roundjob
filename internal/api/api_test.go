@@ -44,13 +44,14 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	repo := mem.New()
 	st := redisstate.New(rdb, 2*time.Second)
+	kubeDir := t.TempDir()
 	cfg := config.Config{
 		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
 		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
 		RegistryTTL: 2 * time.Second, TriggerLockTTL: time.Minute,
 		ExecutorHTTPTimeout: 2 * time.Second, Timezone: "UTC",
 		K8sEnabled: true, InstanceID: "api-test",
-		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: "/var/run/roundjob",
+		K8sNamespaceAllowlist: "*", K8sKubeconfigDir: kubeDir,
 		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -171,14 +172,15 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 		t.Fatalf("viewer write status %d", status)
 	}
 
+	kubeconfig := filepath.Join(kubeDir, "kubeconfig")
 	status, _ = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
-		"name": "dev", "kubeconfigPath": "/var/run/roundjob/kubeconfig", "namespaceAllowlist": "jobs", "token": "super-secret",
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "jobs", "token": "super-secret",
 	})
 	if status != http.StatusBadRequest {
 		t.Fatalf("secret should be rejected, got %d", status)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
-		"name": "dev", "kubeconfigPath": "/var/run/roundjob/kubeconfig", "namespaceAllowlist": "jobs",
+		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "jobs",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("cluster %d %s", status, raw)
@@ -503,13 +505,13 @@ current-context: c
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
 		"name": "dev", "kubeconfigPath": kubeconfig, "apiServer": "https://evil.example", "namespaceAllowlist": "jobs",
 	})
-	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("legitimate")) || bytes.Contains(raw, []byte("secret-token")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusBadRequest || bytes.Contains(raw, []byte("legitimate")) || bytes.Contains(raw, []byte("secret-token")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("apiServer retarget %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{
 		"name": "dev", "kubeconfigPath": kubeconfig, "namespaceAllowlist": "*",
 	})
-	if status != http.StatusCreated || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusCreated || bytes.Contains(raw, []byte("kubeconfigPath")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("create leaked path %d %s", status, raw)
 	}
 	var created struct {
@@ -523,13 +525,13 @@ current-context: c
 		t.Fatalf("star was not capped: %+v", created)
 	}
 	status, raw = do(t, http.MethodGet, admin.URL+"/k8s/clusters", viewer, nil)
-	if status != http.StatusOK || bytes.Contains(raw, []byte("kubeconfigPath")) || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusOK || bytes.Contains(raw, []byte("kubeconfigPath")) || containsPath(raw, kubeconfig) {
 		t.Fatalf("viewer list %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPut, admin.URL+"/k8s/clusters/dev", token, map[string]any{
 		"namespaceAllowlist": "jobs", "kubeconfigPath": "",
 	})
-	if status != http.StatusOK || bytes.Contains(raw, []byte(kubeconfig)) {
+	if status != http.StatusOK || containsPath(raw, kubeconfig) {
 		t.Fatalf("update %d %s", status, raw)
 	}
 	stored, err := repo.GetClusterByName(context.Background(), "dev")
@@ -552,6 +554,12 @@ current-context: c
 	})
 	if status != http.StatusForbidden {
 		t.Fatalf("operator manual %d %s", status, raw)
+	}
+	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", op, map[string]any{
+		"appName": "sneak", "title": "Sneak", "addressType": 1, "addressList": "http://169.254.169.254/",
+	})
+	if status != http.StatusForbidden {
+		t.Fatalf("operator dirty manual %d %s", status, raw)
 	}
 	status, raw = do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
 		"appName": "manual", "title": "Manual", "addressType": 1, "addressList": "http://169.254.169.254/latest/meta-data/",
@@ -620,6 +628,56 @@ current-context: c
 	if status != http.StatusBadGateway || bytes.Contains(raw, []byte("secret-kubeconfig")) || bytes.Contains(raw, []byte("/var/run/roundjob")) {
 		t.Fatalf("k8s error leaked a path %d %s", status, raw)
 	}
+}
+
+func TestReadyzFailsWhileDraining(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	srv := New(Dependencies{
+		Config:  config.Config{XXLPrefix: "/xxl-job-admin", InstanceID: "t"},
+		Repo:    mem.New(),
+		State:   redisstate.New(rdb, time.Minute),
+		Metrics: metrics.New(),
+		XXL:     &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	status := func(path string) int {
+		t.Helper()
+		res, err := http.Get(admin.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		return res.StatusCode
+	}
+	if status("/readyz") != http.StatusOK || status("/healthz") != http.StatusOK {
+		t.Fatal("probes should pass before shutdown")
+	}
+	srv.SetDraining()
+	if status("/readyz") != http.StatusServiceUnavailable {
+		t.Fatal("readyz should fail while draining")
+	}
+	if status("/healthz") != http.StatusOK {
+		t.Fatal("healthz stays up during drain")
+	}
+}
+
+// containsPath reports whether raw includes path, including the backslash
+// escaping encoding/json applies on Windows.
+func containsPath(raw []byte, path string) bool {
+	if path == "" {
+		return false
+	}
+	if bytes.Contains(raw, []byte(path)) {
+		return true
+	}
+	quoted, err := json.Marshal(path)
+	if err != nil || len(quoted) < 2 {
+		return false
+	}
+	return bytes.Contains(raw, quoted[1:len(quoted)-1])
 }
 
 func login(t *testing.T, base, user, pass string) string {

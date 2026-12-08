@@ -7,6 +7,7 @@ package cronjob
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -84,12 +85,22 @@ func (s *Service) ForgetClient(id int64) {
 	s.mu.Unlock()
 }
 
+// clusterSig is the client cache key. The kubeconfig mtime is included so a
+// rotated Secret is picked up without an update to the cluster row. In-cluster
+// clients do not read that file.
 func clusterSig(c store.Cluster) string {
+	mod := ""
+	if path := strings.TrimSpace(c.KubeconfigPath); path != "" && !c.InCluster {
+		if info, err := os.Stat(path); err == nil {
+			mod = info.ModTime().UTC().Format(time.RFC3339Nano)
+		}
+	}
 	return strings.Join([]string{
 		c.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		c.KubeconfigPath,
 		c.APIServer,
 		strconv.FormatBool(c.InCluster),
+		mod,
 	}, "\n")
 }
 

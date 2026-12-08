@@ -94,6 +94,7 @@ func main() {
 	})
 	xxlHandler := &xxl.Handler{
 		Registry: state, TTL: cfg.RegistryTTL, Token: cfg.AccessToken, Callback: sched, Metrics: met,
+		Addresses: addrPolicy,
 	}
 	var k8sSvc *cronjob.Service
 	if cfg.K8sEnabled {
@@ -131,6 +132,7 @@ func main() {
 	go registryGauge(ctx, state, met, logger)
 
 	<-ctx.Done()
+	srv.SetDraining()
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), cfg.DrainTimeout())
 	defer drainCancel()
 	if err := sched.Drain(drainCtx); err != nil {

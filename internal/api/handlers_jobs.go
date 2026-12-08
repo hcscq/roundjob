@@ -136,12 +136,14 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	if !s.allowManualEdit(w, r, nil, a) {
 		return
+	}
+	if a.AddressType == job.AddressManual {
+		if err := s.addrPolicy.CheckManualAddresses(a.AddressList); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	out, err := s.repo.CreateApp(r.Context(), a)
 	if err != nil {
@@ -162,10 +164,6 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.addrPolicy.CheckManualAddresses(a.AddressList); a.AddressType == job.AddressManual && err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	cur, err := s.repo.GetApp(r.Context(), a.AppName)
 	if err != nil {
 		s.mapStore(w, err)
@@ -173,6 +171,12 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowManualEdit(w, r, &cur, a) {
 		return
+	}
+	if a.AddressType == job.AddressManual {
+		if err := s.addrPolicy.CheckManualAddresses(a.AddressList); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	out, err := s.repo.UpdateApp(r.Context(), a)
 	if err != nil {

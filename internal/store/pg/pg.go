@@ -140,21 +140,16 @@ func mapErr(err error) error {
 	return err
 }
 
-// foreignKeyMissingParent distinguishes PostgreSQL 23503 on the child side
-// ("insert or update on table … is not present") from the parent side
-// ("update or delete on table … is still referenced").
+// foreignKeyMissingParent reports a 23503 from writing the child row.
+// PostgreSQL sets TableName from errtableconstraint, which is the table the
+// statement touched and does not depend on lc_messages. jobs.app_name
+// references apps, so a violation on jobs is a missing parent. A violation
+// on apps, or an error without a table name, stays "in use".
 func foreignKeyMissingParent(pgErr *pgconn.PgError) bool {
 	if pgErr == nil {
 		return false
 	}
-	detail := strings.ToLower(pgErr.Detail)
-	if strings.Contains(detail, "still referenced") {
-		return false
-	}
-	if strings.Contains(detail, "not present") {
-		return true
-	}
-	return strings.HasPrefix(strings.ToLower(pgErr.Message), "insert or update on table")
+	return pgErr.TableName == "jobs"
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {

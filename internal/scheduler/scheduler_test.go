@@ -349,6 +349,10 @@ func TestClipStaysOnUTF8Boundary(t *testing.T) {
 	if strings.ContainsRune(out, utf8.RuneError) && !utf8.ValidString(out) {
 		t.Fatal("invalid sequence")
 	}
+	dirty := clip("ok\xff尾", 4000)
+	if !utf8.ValidString(dirty) || !strings.Contains(dirty, "ok") || !strings.Contains(dirty, "尾") {
+		t.Fatalf("short invalid: %q", dirty)
+	}
 }
 
 func TestCronParseIsCachedUntilTheJobChanges(t *testing.T) {
@@ -640,6 +644,46 @@ func TestCallbackRefusesTerminalHandle(t *testing.T) {
 	got, err := repo.GetLog(ctx, res.Log.ID)
 	if err != nil || got.HandleCode != 200 || got.HandleMsg != "done" {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestMixedTerminalCallbackKeepsTheNewResult(t *testing.T) {
+	sched, repo, _, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := repo.ListEnabledJobs(ctx)
+	first, err := sched.Trigger(ctx, jobs[0].ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.OnCallback(ctx, []xxl.HandleCallback{{
+		LogID: first.Log.ID, HandleCode: 200, HandleMsg: "done",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	second, err := sched.Trigger(ctx, jobs[0].ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sched.OnCallback(ctx, []xxl.HandleCallback{
+		{LogID: first.Log.ID, HandleCode: 500, HandleMsg: "late"},
+		{LogID: second.Log.ID, HandleCode: 200, HandleMsg: "fresh"},
+	})
+	var term *xxl.TerminalCallbackError
+	if !errors.As(err, &term) || len(term.Applied) != 1 || term.Applied[0].LogID != second.Log.ID {
+		t.Fatalf("applied %+v err %v", term, err)
+	}
+	kept, err := repo.GetLog(ctx, first.Log.ID)
+	if err != nil || kept.HandleCode != 200 || kept.HandleMsg != "done" {
+		t.Fatalf("first %+v %v", kept, err)
+	}
+	got, err := repo.GetLog(ctx, second.Log.ID)
+	if err != nil || got.HandleCode != 200 || got.HandleMsg != "fresh" {
+		t.Fatalf("second %+v %v", got, err)
 	}
 }
 

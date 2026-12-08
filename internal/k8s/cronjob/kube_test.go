@@ -3,6 +3,7 @@ package cronjob
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -51,6 +52,10 @@ func TestKubeconfigPathMustStayInDirectory(t *testing.T) {
 
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink(outside, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Logf("symlink: %v", err)
+			return
+		}
 		t.Fatal(err)
 	}
 	p := Policy{KubeconfigDir: dir}
@@ -60,10 +65,31 @@ func TestKubeconfigPathMustStayInDirectory(t *testing.T) {
 	}
 }
 
-func TestLoadConfigDoesNotRetargetKubeconfig(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "kube.config")
-	body := []byte(`apiVersion: v1
+func TestLoadConfigAllowsSymlinkedDirectory(t *testing.T) {
+	real := t.TempDir()
+	path := filepath.Join(real, "kube.config")
+	if err := os.WriteFile(path, kubeconfigBody, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	link := filepath.Join(parent, "var-run")
+	if err := os.Symlink(real, link); err != nil {
+		if runtime.GOOS == "windows" {
+			t.Skip(err.Error())
+		}
+		t.Fatal(err)
+	}
+	via := filepath.Join(link, "kube.config")
+	cfg, err := LoadConfig(Policy{KubeconfigDir: link}, store.Cluster{Name: "dev", KubeconfigPath: via})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "https://legitimate.example:6443" || cfg.BearerToken != "secret-token" {
+		t.Fatalf("host %s token set %v", cfg.Host, cfg.BearerToken != "")
+	}
+}
+
+var kubeconfigBody = []byte(`apiVersion: v1
 kind: Config
 clusters:
 - name: c
@@ -81,7 +107,11 @@ contexts:
     user: u
 current-context: c
 `)
-	if err := os.WriteFile(path, body, 0o600); err != nil {
+
+func TestLoadConfigDoesNotRetargetKubeconfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kube.config")
+	if err := os.WriteFile(path, kubeconfigBody, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p := Policy{KubeconfigDir: dir}

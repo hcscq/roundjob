@@ -134,23 +134,25 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 
 func TestMapErrForeignKeyDirection(t *testing.T) {
 	missing := &pgconn.PgError{
-		Code:    "23503",
-		Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`,
-		Detail:  `Key (app_name)=(missing) is not present in table "apps".`,
+		Code:      "23503",
+		TableName: "jobs",
+		Message:   `对表 "jobs" 的插入或更新违反外键约束 "jobs_app_name_fkey"`,
+		Detail:    `键值对 (app_name)=(missing) 没有在表 "apps" 中出现`,
 	}
 	if !errors.Is(mapErr(missing), store.ErrInvalidReference) {
 		t.Fatalf("insert fk: %v", mapErr(missing))
 	}
 	inUse := &pgconn.PgError{
-		Code:    "23503",
-		Message: `update or delete on table "apps" violates foreign key constraint "jobs_app_name_fkey"`,
-		Detail:  `Key (app_name)=(billing) is still referenced from table "jobs".`,
+		Code:      "23503",
+		TableName: "apps",
+		Message:   `对表 "apps" 的更新或删除违反外键约束 "jobs_app_name_fkey"`,
+		Detail:    `键值 (app_name)=(billing) 仍然被表 "jobs" 引用`,
 	}
 	if !errors.Is(mapErr(inUse), store.ErrInUse) || errors.Is(mapErr(inUse), store.ErrInvalidReference) {
 		t.Fatalf("delete fk: %v", mapErr(inUse))
 	}
-	prefixOnly := &pgconn.PgError{Code: "23503", Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`}
-	if !errors.Is(mapErr(prefixOnly), store.ErrInvalidReference) {
-		t.Fatalf("prefix: %v", mapErr(prefixOnly))
+	englishOnly := &pgconn.PgError{Code: "23503", Message: `insert or update on table "jobs" violates foreign key constraint "jobs_app_name_fkey"`}
+	if errors.Is(mapErr(englishOnly), store.ErrInvalidReference) {
+		t.Fatal("english message text was treated as a missing parent")
 	}
 }

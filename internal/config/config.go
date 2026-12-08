@@ -119,6 +119,11 @@ func (c Config) Validate() error {
 	if len(c.invalidEnv) > 0 {
 		return fmt.Errorf("invalid environment: %s", strings.Join(c.invalidEnv, "; "))
 	}
+	switch c.Env {
+	case "development", "dev", "production", "prod":
+	default:
+		return fmt.Errorf("ROUNDJOB_ENV %q must be development, dev, production, or prod", c.Env)
+	}
 	switch strings.ToLower(strings.TrimSpace(c.LogLevel)) {
 	case "", "debug", "info", "warn", "warning", "error":
 	default:

@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/roundjob/roundjob/internal/job"
 	"github.com/roundjob/roundjob/internal/redisstate"
@@ -141,13 +142,26 @@ func Busyover(ctx context.Context, addrs []string, check IdleCheck) (addr, trace
 	return "", b.String(), ErrNoLive
 }
 
+// oneLine collapses breaks and keeps a valid UTF-8 prefix. A mid-rune cut, or
+// a non-UTF-8 executor note, would otherwise fail the PostgreSQL log write.
 func oneLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, "\r", " ")
 	s = strings.TrimSpace(s)
-	const max = 200
-	if len(s) > max {
-		s = s[:max]
+	return clipUTF8(s, 200)
+}
+
+func clipUTF8(s string, n int) string {
+	if n <= 0 || s == "" {
+		return ""
+	}
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
 	}
 	return s
 }

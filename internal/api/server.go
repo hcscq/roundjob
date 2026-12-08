@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -43,6 +44,7 @@ type Server struct {
 	metrics    *metrics.Metrics
 	authn      *auth.Authenticator
 	xxl        *xxl.Handler
+	draining   atomic.Bool
 }
 
 // Dependencies are the process collaborators.
@@ -217,7 +219,17 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 }
 
+// SetDraining marks the process as leaving the Service. /readyz then returns
+// 503 while in-flight work is still allowed to finish. /healthz stays 200.
+func (s *Server) SetDraining() {
+	s.draining.Store(true)
+}
+
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	if s.draining.Load() {
+		writeErr(w, http.StatusServiceUnavailable, "draining")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	if err := s.repo.Ping(ctx); err != nil {
