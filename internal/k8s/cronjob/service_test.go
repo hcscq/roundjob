@@ -339,3 +339,49 @@ func TestDottedNameAndManualJobName(t *testing.T) {
 		t.Fatalf("%q %v", dotted, err)
 	}
 }
+
+func TestClusterClientIsCachedUntilForgottenOrUpdated(t *testing.T) {
+	repo := mem.New()
+	ctx := context.Background()
+	if _, err := repo.CreateCluster(ctx, store.Cluster{
+		Name: "dev", KubeconfigPath: "/var/run/roundjob/kubeconfig", NamespaceAllowlist: "jobs",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cs := fake.NewSimpleClientset()
+	var builds int
+	svc := New(repo, func(store.Cluster) (kubernetes.Interface, error) {
+		builds++
+		return cs, nil
+	}, "jobs")
+	if _, _, err := svc.client(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.client(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 1 {
+		t.Fatalf("builds %d", builds)
+	}
+	c, err := repo.GetClusterByName(ctx, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.ForgetClient(c.ID)
+	if _, _, err := svc.client(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 2 {
+		t.Fatalf("forget builds %d", builds)
+	}
+	c.APIServer = "https://k8s.example"
+	if _, err := repo.UpdateCluster(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.client(ctx, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	if builds != 3 {
+		t.Fatalf("update builds %d", builds)
+	}
+}

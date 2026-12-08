@@ -136,7 +136,7 @@ export ROUNDJOB_ADMIN_PASSWORD=admin
 go run ./cmd/scheduler
 ```
 
-模式表在 `internal/store/pg/sql/001_init.sql`，启动时迁移。`migrations/001_init.sql` 指向同一文件。
+模式表在 `internal/store/pg/sql/`，启动时按文件名顺序迁移。`migrations/` 里的同名链接指向这些文件。`002_job_logs.sql` 给未完成的调度日志加了部分索引。
 
 集群连接的 kubeconfig 路径、`apiServer`、in-cluster 和命名空间上限不能由 OPERATOR 修改。默认集群只在同名行不存在时插入，重启不会盖掉控制台里改过的白名单。手动执行器地址不能指向链路本地或云元数据，生产环境用 `ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST` 收紧目标。细节见 [配置](docs/config.md) 和 [架构](docs/architecture.md)。
 

@@ -12,7 +12,7 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 | 存储 | 内容 |
 | --- | --- |
 | PostgreSQL | 执行器、任务、调度日志、用户与角色权限、Kubernetes 连接引用 |
-| Redis | 执行器注册与 TTL、触发锁、路由游标 |
+| Redis | 执行器注册与 TTL、触发锁、路由游标、`registry:expiry` 存活计数 |
 
 进程重启或扩容不需要选主。两副本在同一秒都可能认为任务到期，防重靠两道独立检查，而不是 Raft：
 
@@ -21,9 +21,15 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 
 错过的秒按 `DO_NOTHING` 处理，不补跑。各副本的 `ROUNDJOB_TIMEZONE` 必须一致，时钟也需要大致对齐。
 
+每秒的 tick 只负责挑出到期任务并放进有界队列（默认 64 个 worker、512 个排队位置）。执行器 HTTP 还没返回时，下一秒仍会继续入队。队列满的任务记为 `shed`，这一秒不再补跑。防重仍是上面的两道检查，慢调用不会让同一槽触发两次。
+
+进程收到 SIGINT 或 SIGTERM 后停止入队，并在 `ROUNDJOB_SHUTDOWN_DRAIN`（默认 30 秒）内等待已经排队的触发。超时后取消这些调用，再关闭 HTTP。Quartz 表达式按任务的 `id`、表达式和 `updated_at` 缓存，任务更新后下一次 tick 重新解析。
+
+`job_logs` 里尚未完成的行有两个部分索引，供每 15 秒的超时扫描使用，避免每次扫完整张表。`ROUNDJOB_LOG_RETENTION`（默认 30 天）到点后按批删除更早的日志。设为 `0s` 则保留全部。这是清理，不是归档表；要留档就在窗口结束前导出。
+
 ## 路由
 
-地址在取模前按字符串排序，保证每个副本看到同一顺序。过期的 `registry:inst:*` 不会进入列表。
+地址在取模前按字符串排序，保证每个副本看到同一顺序。过期的 `registry:inst:*` 不会进入列表。列出实例时用一次 pipeline 读取 TTL，只有确认键仍然不存在才会从集合里删掉，避免把刚刚重新注册的地址摘掉。`/api/stats` 的在线数读 `registry:expiry`（member 为 app 和地址，score 为过期时刻），不再对整个库做 `SCAN`。升级后计数会跟着下一次心跳补齐。
 
 - `APP_ROUND`：`INCR route:app:{appName}:rr`。同一个 AppName 下的所有任务共用游标，因此同一时刻的一批任务会摊到多台执行器。
 - `JOB_ROUND`：`INCR route:job:{jobId}:rr`。每个任务自己的游标从 0 开始，多个任务的第一次触发都会落到排序后的第一台。XXL-JOB 的 `ROUND` 在这里记成 `JOB_ROUND`。
@@ -50,7 +56,7 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 
 `/k8s/cronjobs` 只做 list、get、suspend、resume、按模板创建 Job，以及修改 schedule、`timeZone`、并发策略和历史限制。不创建、也不删除 CronJob 对象。真正按点创建 Job 仍由 kube-controller-manager 完成。编辑表单通过 `GET /k8s/cron/next` 预览接下来几次触发，用的是同一套校验：5 段或标准宏（含 `@every`），拒绝 schedule 里的 `TZ=` / `CRON_TZ=`，拒绝 timeZone `Local`。timeZone 留空和更新一样会清掉 `spec.timeZone`，预览这时按 RoundJob 进程的本地时区计算。这不是执行器任务的 Quartz 接口 `/api/cron/next`。历史限制从对象读出再提交；JSON 里省略这两个字段则保持原值。控制台用两个顶级菜单把两套运行时分开，不发明统一的调度语义。
 
-集群表只存名称、可选的 API Server 地址、kubeconfig **文件路径**、是否 in-cluster、命名空间白名单。Token 和证书如果出现在请求体里会被拒绝。HTTP 响应不返回路径。加载 kubeconfig 时不会把 `apiServer` 当成 client-go 的 master URL，因此文件里的 token 或证书不会被送到另一台主机。路径必须在 `ROUNDJOB_K8S_KUBECONFIG_DIR` 内。
+集群表只存名称、可选的 API Server 地址、kubeconfig **文件路径**、是否 in-cluster、命名空间白名单。Token 和证书如果出现在请求体里会被拒绝。HTTP 响应不返回路径。加载 kubeconfig 时不会把 `apiServer` 当成 client-go 的 master URL，因此文件里的 token 或证书不会被送到另一台主机。路径必须在 `ROUNDJOB_K8S_KUBECONFIG_DIR` 内。每个集群的 clientset 会按连接内容缓存，更新或删除该行时丢掉缓存，下一次请求再建立。执行器 HTTP 客户端把每个主机的空闲连接池提高到 32，避免多任务打同一台执行器时反复拨号。
 
 `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST` 是每条连接的硬上限，和库里的白名单求交。OPERATOR 的 `k8s:write` 只能改 CronJob。改连接要 `k8s:admin`（ADMIN 的 `*`）。in-cluster 只有进程自己打开了 `ROUNDJOB_K8S_IN_CLUSTER` 才接受。
 

@@ -90,6 +90,9 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	if s.k8s != nil {
+		s.k8s.ForgetClient(out.ID)
+	}
 	writeJSON(w, http.StatusOK, toClusterView(out))
 }
 
@@ -102,6 +105,9 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 	if err := s.repo.DeleteCluster(r.Context(), cur.ID); err != nil {
 		s.mapStore(w, err)
 		return
+	}
+	if s.k8s != nil {
+		s.k8s.ForgetClient(cur.ID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

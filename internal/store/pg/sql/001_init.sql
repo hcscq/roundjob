@@ -94,6 +94,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS job_logs_job_trigger_uidx ON job_logs (job_id,
 CREATE INDEX IF NOT EXISTS job_logs_trigger_time_idx ON job_logs (trigger_time DESC);
 CREATE INDEX IF NOT EXISTS job_logs_job_idx ON job_logs (job_id, id DESC);
 
+-- MarkTimeouts runs every 15s. These partial indexes cover the two open-row
+-- predicates so the sweep does not scan completed logs.
+-- timestamptz + interval is not immutable, so the timeout predicate cannot be
+-- the index key. trigger_time < now is necessary when executor_timeout > 0,
+-- and the UPDATE includes that comparison so the planner can use this index.
+CREATE INDEX IF NOT EXISTS job_logs_handle_open_idx
+    ON job_logs (trigger_time)
+    WHERE handle_code = 0 AND trigger_code = 200 AND executor_timeout > 0;
+CREATE INDEX IF NOT EXISTS job_logs_trigger_open_idx
+    ON job_logs (trigger_time)
+    WHERE trigger_code = 0;
+
 CREATE TABLE IF NOT EXISTS k8s_clusters (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,

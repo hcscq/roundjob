@@ -88,6 +88,10 @@ spec:
               value: {{ .Values.config.registryTTL | quote }}
             - name: ROUNDJOB_TRIGGER_LOCK_TTL
               value: {{ .Values.config.triggerLockTTL | quote }}
+            - name: ROUNDJOB_SHUTDOWN_DRAIN
+              value: {{ .Values.config.shutdownDrain | quote }}
+            - name: ROUNDJOB_LOG_RETENTION
+              value: {{ .Values.config.logRetention | quote }}
             - name: ROUNDJOB_TIMEZONE
               value: {{ .Values.config.timezone | quote }}
             - name: ROUNDJOB_LOG_LEVEL

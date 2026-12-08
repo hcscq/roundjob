@@ -6,6 +6,10 @@
 //
 // The loser of either check skips that fire slot. Missed seconds are not
 // replayed (misfire DO_NOTHING).
+//
+// Run queues due fires and returns to the next second without waiting for
+// executor HTTP. Tick still waits, so tests and manual inspection see a
+// finished slot. Shutdown stops new fires and Drain waits for the queue.
 package scheduler
 
 import (
@@ -62,31 +66,69 @@ type FireResult struct {
 
 // Scheduler is safe to run on every replica.
 type Scheduler struct {
-	repo       store.Repository
-	locks      Locks
-	cursors    Cursors
-	directory  Directory
-	exec       Executor
-	metrics    *metrics.Metrics
-	log        *slog.Logger
-	loc        *time.Location
-	lockTTL    time.Duration
-	instanceID string
-	parallel   int
+	repo         store.Repository
+	locks        Locks
+	cursors      Cursors
+	directory    Directory
+	exec         Executor
+	metrics      *metrics.Metrics
+	log          *slog.Logger
+	loc          *time.Location
+	lockTTL      time.Duration
+	instanceID   string
+	logRetention time.Duration
+
+	tasks      chan fireTask
+	inflight   sync.WaitGroup
+	gate       sync.Mutex
+	accepting  bool
+	fireCtx    context.Context
+	fireCancel context.CancelFunc
+
+	cronMu     sync.Mutex
+	cronCache  map[int64]cronEntry
+	cronParses int
 }
+
+type fireTask struct {
+	job  store.Job
+	slot time.Time
+}
+
+type cronEntry struct {
+	cron    string
+	updated time.Time
+	expr    *cronexpr.Expression
+	err     error
+}
+
+const (
+	defaultParallel = 64
+	defaultQueue    = 512
+)
+
+var (
+	errSchedulerStopped   = errors.New("scheduler is shutting down")
+	errSchedulerSaturated = errors.New("scheduler fire queue is full")
+)
 
 // Options wires a scheduler.
 type Options struct {
-	Repo       store.Repository
-	Locks      Locks
-	Cursors    Cursors
-	Directory  Directory
-	Exec       Executor
-	Metrics    *metrics.Metrics
-	Logger     *slog.Logger
-	Location   *time.Location
-	LockTTL    time.Duration
-	InstanceID string
+	Repo         store.Repository
+	Locks        Locks
+	Cursors      Cursors
+	Directory    Directory
+	Exec         Executor
+	Metrics      *metrics.Metrics
+	Logger       *slog.Logger
+	Location     *time.Location
+	LockTTL      time.Duration
+	InstanceID   string
+	LogRetention time.Duration
+	// Parallel is the number of fire workers. Queue is the buffered backlog.
+	// Zero uses the defaults (64 workers, 512 queued fires).
+	Parallel int
+	Queue    int
 }
 
 // New constructs a scheduler. Nil logger and metrics are tolerated.
@@ -100,15 +142,46 @@ func New(o Options) *Scheduler {
 	if o.LockTTL <= 0 {
 		o.LockTTL = 60 * time.Second
 	}
-	return &Scheduler{
+	if o.Parallel <= 0 {
+		o.Parallel = defaultParallel
+	}
+	if o.Queue <= 0 {
+		o.Queue = defaultQueue
+	}
+	fireCtx, fireCancel := context.WithCancel(context.Background())
+	s := &Scheduler{
 		repo: o.Repo, locks: o.Locks, cursors: o.Cursors, directory: o.Directory,
 		exec: o.Exec, metrics: o.Metrics, log: o.Logger, loc: o.Location,
-		lockTTL: o.LockTTL, instanceID: o.InstanceID, parallel: 64,
+		lockTTL: o.LockTTL, instanceID: o.InstanceID, logRetention: o.LogRetention,
+		tasks: make(chan fireTask, o.Queue), accepting: true,
+		fireCtx: fireCtx, fireCancel: fireCancel,
+		cronCache: map[int64]cronEntry{},
+	}
+	for i := 0; i < o.Parallel; i++ {
+		go s.worker()
+	}
+	return s
+}
+
+func (s *Scheduler) worker() {
+	for task := range s.tasks {
+		s.runTask(task)
 	}
 }
 
-// Run aligns to the next second and ticks until ctx is cancelled.
-// A tick that overruns a second does not backfill; that second is a misfire.
+func (s *Scheduler) runTask(task fireTask) {
+	defer s.inflight.Done()
+	if s.fireCtx.Err() != nil {
+		return
+	}
+	if _, err := s.Fire(s.fireCtx, task.job, task.slot, false, nil); err != nil {
+		s.log.Error("fire", "jobId", task.job.ID, "err", err, "instance", s.instanceID)
+	}
+}
+
+// Run aligns to the next second and queues due fires until ctx is cancelled.
+// It does not wait for those fires. A second that is still queued when the
+// next boundary arrives stays in flight. Missed seconds are not backfilled.
 func (s *Scheduler) Run(ctx context.Context) {
 	timer := time.NewTimer(time.Until(nextBoundary(time.Now())))
 	defer timer.Stop()
@@ -117,9 +190,29 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-timer.C:
-			s.Tick(ctx, time.Now())
+			s.schedule(ctx, time.Now(), false)
 			timer.Reset(time.Until(nextBoundary(time.Now())))
 		}
+	}
+}
+
+// Drain stops new fires and waits for work already queued.
+// When ctx ends first, in-flight Fire calls are cancelled and Drain returns ctx.Err().
+func (s *Scheduler) Drain(ctx context.Context) error {
+	s.gate.Lock()
+	s.accepting = false
+	s.gate.Unlock()
+	done := make(chan struct{})
+	go func() {
+		s.inflight.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		s.fireCancel()
+		return ctx.Err()
 	}
 }
 
@@ -153,47 +246,109 @@ func (s *Scheduler) SweepOnce(ctx context.Context) {
 	if handleN > 0 || staleN > 0 {
 		s.log.Info("sweep timeouts", "handleTimeouts", handleN, "staleTriggers", staleN, "instance", s.instanceID)
 	}
+	if s.logRetention > 0 {
+		n, err := s.repo.PurgeLogs(ctx, now.Add(-s.logRetention))
+		if err != nil {
+			s.log.Error("purge logs", "err", err, "instance", s.instanceID)
+			return
+		}
+		if n > 0 {
+			s.log.Info("purge logs", "deleted", n, "retention", s.logRetention.String(), "instance", s.instanceID)
+		}
+	}
 }
 
 // Tick fires every enabled job whose cron matches the truncated second.
+// It waits until those fires finish. Run uses schedule directly and does not wait.
 func (s *Scheduler) Tick(ctx context.Context, now time.Time) {
+	s.schedule(ctx, now, true)
+}
+
+// schedule selects due jobs and queues them. wait blocks until the queue drains
+// the fires this call added, which also includes any fires already in flight.
+func (s *Scheduler) schedule(ctx context.Context, now time.Time, wait bool) {
 	start := time.Now()
-	defer func() {
-		if s.metrics != nil {
-			s.metrics.TickDuration.Observe(time.Since(start).Seconds())
-		}
-	}()
 	slot := now.In(s.loc).Truncate(time.Second)
 	jobs, err := s.repo.ListEnabledJobs(ctx)
 	if err != nil {
 		s.log.Error("list enabled jobs", "err", err, "instance", s.instanceID)
-		return
+	} else {
+		if s.metrics != nil {
+			s.metrics.EnabledJobs.Set(float64(len(jobs)))
+		}
+		seen := make(map[int64]struct{}, len(jobs))
+		for _, j := range jobs {
+			seen[j.ID] = struct{}{}
+			expr, err := s.cachedExpr(j)
+			if err != nil {
+				s.log.Error("invalid cron on enabled job", "jobId", j.ID, "err", err)
+				continue
+			}
+			if !expr.Match(slot) {
+				continue
+			}
+			if err := s.enqueue(ctx, j, slot); err != nil {
+				if errors.Is(err, errSchedulerSaturated) {
+					s.log.Warn("fire queue full", "jobId", j.ID, "instance", s.instanceID)
+					if s.metrics != nil {
+						s.metrics.ObserveTrigger("shed")
+					}
+				}
+				if errors.Is(err, errSchedulerStopped) || ctx.Err() != nil {
+					break
+				}
+			}
+		}
+		s.pruneCron(seen)
 	}
 	if s.metrics != nil {
-		s.metrics.EnabledJobs.Set(float64(len(jobs)))
+		s.metrics.TickDuration.Observe(time.Since(start).Seconds())
 	}
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, s.parallel)
-	for _, j := range jobs {
-		expr, err := cronexpr.Parse(j.Cron)
-		if err != nil {
-			s.log.Error("invalid cron on enabled job", "jobId", j.ID, "err", err)
-			continue
-		}
-		if !expr.Match(slot) {
-			continue
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(job store.Job) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if _, err := s.Fire(ctx, job, slot, false, nil); err != nil {
-				s.log.Error("fire", "jobId", job.ID, "err", err, "instance", s.instanceID)
-			}
-		}(j)
+	if wait {
+		s.inflight.Wait()
 	}
-	wg.Wait()
+}
+
+func (s *Scheduler) enqueue(ctx context.Context, j store.Job, slot time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.gate.Lock()
+	if !s.accepting {
+		s.gate.Unlock()
+		return errSchedulerStopped
+	}
+	s.inflight.Add(1)
+	s.gate.Unlock()
+	select {
+	case s.tasks <- fireTask{job: j, slot: slot}:
+		return nil
+	default:
+		s.inflight.Done()
+		return errSchedulerSaturated
+	}
+}
+
+func (s *Scheduler) cachedExpr(j store.Job) (*cronexpr.Expression, error) {
+	s.cronMu.Lock()
+	defer s.cronMu.Unlock()
+	if e, ok := s.cronCache[j.ID]; ok && e.cron == j.Cron && e.updated.Equal(j.UpdatedAt) {
+		return e.expr, e.err
+	}
+	expr, err := cronexpr.Parse(j.Cron)
+	s.cronCache[j.ID] = cronEntry{cron: j.Cron, updated: j.UpdatedAt, expr: expr, err: err}
+	s.cronParses++
+	return expr, err
+}
+
+func (s *Scheduler) pruneCron(live map[int64]struct{}) {
+	s.cronMu.Lock()
+	defer s.cronMu.Unlock()
+	for id := range s.cronCache {
+		if _, ok := live[id]; !ok {
+			delete(s.cronCache, id)
+		}
+	}
 }
 
 // Trigger loads a job and fires it once, even when it is disabled.

@@ -147,6 +147,10 @@ type Repository interface {
 	GetLog(ctx context.Context, id int64) (JobLog, error)
 	ListLogs(ctx context.Context, f LogFilter) ([]JobLog, int, error)
 	MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (handleTimeouts, staleTriggers int, err error)
+	// PurgeLogs deletes logs whose trigger_time is strictly before the cutoff.
+	// It removes a bounded batch so one sweep cannot hold a long lock.
+	// The next sweep continues. A zero or negative cutoff is not used by the scheduler.
+	PurgeLogs(ctx context.Context, before time.Time) (int, error)
 	Stats(ctx context.Context, since time.Time) (Stats, error)
 
 	CreateCluster(ctx context.Context, c Cluster) (Cluster, error)

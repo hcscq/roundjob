@@ -2,9 +2,11 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,9 +28,11 @@ type fakeExec struct {
 	beats   []string
 	idles   []string
 	fail    map[string]bool
+	runFail map[string]bool
 	busy    map[string]map[int64]bool
 	idleErr map[string]error
 	onIdle  func(addr string, jobID int64) (int, string, error)
+	onRun   func(ctx context.Context, addr string, p xxl.TriggerParam) (int, string, error)
 }
 
 func (f *fakeExec) Beat(_ context.Context, addr, _ string) error {
@@ -66,11 +70,16 @@ func (f *fakeExec) IdleBeat(_ context.Context, addr, _ string, jobID int64) (int
 	return xxl.CodeSuccess, "ok", nil
 }
 
-func (f *fakeExec) Run(_ context.Context, addr, _ string, p xxl.TriggerParam) (int, string, error) {
+func (f *fakeExec) Run(ctx context.Context, addr, _ string, p xxl.TriggerParam) (int, string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.runs = append(f.runs, p)
-	if f.fail[addr] {
+	hook := f.onRun
+	fail := f.fail[addr] || f.runFail[addr]
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, addr, p)
+	}
+	if fail {
 		return xxl.CodeFail, "busy", nil
 	}
 	return xxl.CodeSuccess, "ok", nil
@@ -100,6 +109,13 @@ func harness(t *testing.T, locks interface {
 	TryLock(context.Context, int64, int64, time.Duration) (bool, error)
 }) (*Scheduler, *mem.Store, *fakeExec, *redisstate.State) {
 	t.Helper()
+	return harnessSized(t, locks, 0, 0)
+}
+
+func harnessSized(t *testing.T, locks interface {
+	TryLock(context.Context, int64, int64, time.Duration) (bool, error)
+}, parallel, queue int) (*Scheduler, *mem.Store, *fakeExec, *redisstate.State) {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
@@ -107,6 +123,7 @@ func harness(t *testing.T, locks interface {
 	repo := mem.New()
 	ex := &fakeExec{
 		fail:    map[string]bool{},
+		runFail: map[string]bool{},
 		busy:    map[string]map[int64]bool{},
 		idleErr: map[string]error{},
 	}
@@ -117,6 +134,7 @@ func harness(t *testing.T, locks interface {
 	sched := New(Options{
 		Repo: repo, Locks: locker, Cursors: st, Directory: st, Exec: ex,
 		Metrics: metrics.New(), Location: time.UTC, LockTTL: time.Minute, InstanceID: "test",
+		Parallel: parallel, Queue: queue,
 	})
 	return sched, repo, ex, st
 }
@@ -328,5 +346,220 @@ func TestClipStaysOnUTF8Boundary(t *testing.T) {
 	}
 	if strings.ContainsRune(out, utf8.RuneError) && !utf8.ValidString(out) {
 		t.Fatal("invalid sequence")
+	}
+}
+
+func TestCronParseIsCachedUntilTheJobChanges(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	midnight := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	sched.Tick(ctx, midnight)
+	sched.Tick(ctx, midnight)
+	if sched.cronParses != 1 {
+		t.Fatalf("parses %d, want 1", sched.cronParses)
+	}
+	if ex.count() != 1 {
+		t.Fatalf("runs %d", ex.count())
+	}
+	jobs, err := repo.ListEnabledJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs[0].Cron = "0 0 1 * * ?"
+	if _, err := repo.UpdateJob(ctx, jobs[0]); err != nil {
+		t.Fatal(err)
+	}
+	oneAM := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+	sched.Tick(ctx, midnight)
+	if ex.count() != 1 {
+		t.Fatalf("stale cron still matched midnight, runs %d", ex.count())
+	}
+	sched.Tick(ctx, oneAM)
+	if sched.cronParses != 2 {
+		t.Fatalf("parses %d, want 2", sched.cronParses)
+	}
+	if ex.count() != 2 {
+		t.Fatalf("updated cron runs %d", ex.count())
+	}
+}
+
+func TestRunKeepsSchedulingWhileAFireIsSlow(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	var calls atomic.Int32
+	ex.onRun = func(runCtx context.Context, _ string, _ xxl.TriggerParam) (int, string, error) {
+		if calls.Add(1) == 1 {
+			select {
+			case <-release:
+			case <-runCtx.Done():
+				return 0, "", runCtx.Err()
+			}
+		}
+		return xxl.CodeSuccess, "ok", nil
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go sched.Run(runCtx)
+	deadline := time.Now().Add(6 * time.Second)
+	for calls.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(release)
+	cancel()
+	if calls.Load() < 2 {
+		t.Fatalf("slow fire blocked later ticks, calls=%d", calls.Load())
+	}
+}
+
+func TestDrainWaitsAndRejectsNewFires(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ex.onRun = func(context.Context, string, xxl.TriggerParam) (int, string, error) {
+		close(entered)
+		<-release
+		return xxl.CodeSuccess, "ok", nil
+	}
+	go sched.Tick(ctx, time.Now())
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fire did not start")
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- sched.Drain(context.Background()) }()
+	var enqueueErr error
+	deadline := time.Now().Add(time.Second)
+	for {
+		enqueueErr = sched.enqueue(ctx, store.Job{ID: 99}, time.Now())
+		if errors.Is(enqueueErr, errSchedulerStopped) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !errors.Is(enqueueErr, errSchedulerStopped) {
+		t.Fatalf("enqueue after drain: %v", enqueueErr)
+	}
+	close(release)
+	select {
+	case err := <-errc:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("drain did not return after the fire finished")
+	}
+}
+
+func TestDrainCancelsInflightWhenTheTimeoutExpires(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{}, 1)
+	ex.onRun = func(runCtx context.Context, _ string, _ xxl.TriggerParam) (int, string, error) {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-runCtx.Done()
+		return 0, "", runCtx.Err()
+	}
+	go sched.Tick(ctx, time.Now())
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fire did not start")
+	}
+	drainCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	err := sched.Drain(drainCtx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("drain err %v", err)
+	}
+}
+
+func TestEnqueueShedsWhenTheQueueIsFull(t *testing.T) {
+	sched, repo, ex, st := harnessSized(t, nil, 1, 1)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "* * * * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := repo.ListEnabledJobs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	ex.onRun = func(context.Context, string, xxl.TriggerParam) (int, string, error) {
+		select {
+		case <-entered:
+		default:
+			close(entered)
+		}
+		<-release
+		return xxl.CodeSuccess, "ok", nil
+	}
+	if err := sched.enqueue(ctx, jobs[0], time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not take the first fire")
+	}
+	// The only worker is busy and the single buffer slot is taken by this fire.
+	if err := sched.enqueue(ctx, jobs[0], time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	err = sched.enqueue(ctx, jobs[0], time.Now().Add(2*time.Second))
+	if !errors.Is(err, errSchedulerSaturated) {
+		t.Fatalf("enqueue %v", err)
+	}
+	close(release)
+	sched.inflight.Wait()
+}
+
+func TestSweepDeletesLogsOlderThanRetention(t *testing.T) {
+	sched, repo, _, _ := harness(t, nil)
+	sched.logRetention = time.Hour
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	old := time.Now().Add(-2 * time.Hour)
+	recent := time.Now()
+	if _, err := repo.InsertLog(ctx, store.JobLog{
+		JobID: jobs[0].ID, AppName: "billing", TriggerTime: old, TriggerTimeMs: old.UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.InsertLog(ctx, store.JobLog{
+		JobID: jobs[0].ID, AppName: "billing", TriggerTime: recent, TriggerTimeMs: recent.UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sched.SweepOnce(ctx)
+	logs, total, err := repo.ListLogs(ctx, store.LogFilter{Page: 1, PageSize: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || len(logs) != 1 || logs[0].TriggerTimeMs != recent.UnixMilli() {
+		t.Fatalf("logs %+v total %d", logs, total)
 	}
 }

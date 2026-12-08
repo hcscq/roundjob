@@ -30,6 +30,9 @@ config:
   triggerPath: /run
   registryTTL: 90s
   triggerLockTTL: 60s
+  shutdownDrain: 30s
+  # Delete job_logs older than this. 0 keeps every row.
+  logRetention: 720h
   timezone: UTC
   logLevel: info
   k8sEnabled: "true"

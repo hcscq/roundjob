@@ -363,6 +363,26 @@ func (s *Store) MarkTimeouts(_ context.Context, now, staleBefore time.Time) (int
 	return handleN, staleN, nil
 }
 
+// PurgeLogs drops logs triggered before the cutoff, up to one sweep batch.
+func (s *Store) PurgeLogs(_ context.Context, before time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	const batch = 5000
+	n := 0
+	for id, l := range s.logs {
+		if n >= batch {
+			break
+		}
+		if !l.TriggerTime.Before(before) {
+			continue
+		}
+		delete(s.logs, id)
+		delete(s.logKey, fmt.Sprintf("%d:%d", l.JobID, l.TriggerTimeMs))
+		n++
+	}
+	return n, nil
+}
+
 func (s *Store) Stats(_ context.Context, since time.Time) (store.Stats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -1,0 +1,1 @@
+../internal/store/pg/sql/002_job_logs.sql
