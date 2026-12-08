@@ -93,4 +93,12 @@ Helm 给 ServiceAccount 绑定 `cronjobs` 的 get/list/update 和 `jobs` 的 cre
 - `roundjob_trigger_duration_seconds`
 - `roundjob_scheduler_tick_duration_seconds`
 
-日志是 JSON，带 `instance`、`jobId`、`logId`、`addr`、`code`。
+日志是 JSON，带 `instance`、`jobId`、`logId`、`addr`、`code`。写操作另外打一条 `audit=true`，带 `actor`、`role`、`action`、`target`。
+
+## 告警与账号
+
+`alarmEmail` 不发信。配置了 `ROUNDJOB_ALERT_WEBHOOK_URL` 时，触发失败（锁冲突和重复槽除外）、回调 `handleCode >= 500`、以及执行超时 `502` 会异步 POST JSON。拨号和执行器一样拒绝链路本地与云元数据。
+
+控制台用户存在 PostgreSQL。ADMIN 管理账号，任何已登录用户可以改自己的密码。登录按 IP 和账号计数，限流状态在 Redis，用户不存在时仍做一次 bcrypt 比较。不能删除或降级最后一个 ADMIN。
+
+每个执行器可以有自己的 `triggerPath`。空值沿用 `ROUNDJOB_EXECUTOR_TRIGGER_PATH`。注册地址和手动地址会去掉末尾的 `/`，避免同一台执行器在 Redis 里占两个键。调度日志的 `attempt` 记下这次触发实际打到第几次，清理按 `trigger_time` 从旧到新删。

@@ -23,7 +23,9 @@
 | `ROUNDJOB_SHUTDOWN_DRAIN` | `30s` | 收到 SIGINT/SIGTERM 后不再接收新的触发，并等待已经排队的触发结束。到时仍未结束的调用会被取消。至少按这个值等待；`0` 或空值按 30s |
 | `ROUNDJOB_LOG_RETENTION` | `720h` | 调度日志保留多久。扫描超时的同一轮会按批删除 `trigger_time` 更早的 `job_logs`。`0s` 表示不删除。需要归档时在这个窗口之前自行导出；进程只做清理，不另建归档表 |
 | `ROUNDJOB_XXL_PREFIX` | `/xxl-job-admin` | 不能是 `/api` 或 `/k8s` |
-| `ROUNDJOB_EXECUTOR_TRIGGER_PATH` | `/run` | 执行器触发路径。2.x 用 `/run`，xxl-job-core 3.5.0 用 `/trigger` |
+| `ROUNDJOB_EXECUTOR_TRIGGER_PATH` | `/run` | 执行器触发路径。2.x 用 `/run`，xxl-job-core 3.5.0 用 `/trigger`。某个执行器可以在 App 上单独设置 `triggerPath`；留空则用这个全局值 |
+| `ROUNDJOB_ALERT_WEBHOOK_URL` | 空 | 触发失败（不含锁冲突和重复槽）、回调 `handleCode >= 500`，或执行超时 `502` 时，异步 POST 一段 JSON。字段是 `jobId`、`appName`、`logId`、`alarmEmail`、`author`、`code`、`msg`。拨号沿用执行器地址策略，拒绝链路本地和云元数据。空值表示不发送 |
+| `ROUNDJOB_ALERT_WEBHOOK_TIMEOUT` | `5s` | 上面这条 webhook 的超时。只有 URL 非空时才必须为正 |
 | `ROUNDJOB_EXECUTOR_HTTP_TIMEOUT` | `3s` | 调用执行器的 HTTP 超时 |
 | `ROUNDJOB_TIMEZONE` | `Local` | Quartz 表达式按这个时区解释，例如 `Asia/Shanghai` 或 `UTC` |
 | `ROUNDJOB_LOG_LEVEL` | `info` | `debug` `info` `warn` `error` |
@@ -44,5 +46,7 @@ Kubernetes 连接引用的敏感材料只能来自 kubeconfig 文件或 Pod 的 
 创建、修改、删除集群连接需要 `k8s:admin`。ADMIN 角色的 `*` 包含这项权限。OPERATOR 仍有 `k8s:write`，可以暂停、恢复、修改和触发 CronJob，但不能改连接。
 
 手动录入执行器地址（`addressType=1`）会收到集群访问令牌。只有 `job:admin`（同样由 ADMIN 的 `*` 覆盖）能新建或修改这类地址；权限先于地址检查。危险目的地在保存、注册和拨号时都会拒绝。调度日志、BUSYOVER 轨迹和回调文本按 UTF-8 截断，无效字节会换成替换字符，不会把半个字符写进 PostgreSQL。
+
+`alarmEmail` 只是告警路由元数据，会放进 webhook JSON。RoundJob 没有内置 SMTP。要真正通知，把 `ROUNDJOB_ALERT_WEBHOOK_URL` 指到 Alertmanager 或其它 webhook。控制台登录按 IP 和账号限流；用户不存在时仍做一次等时的 bcrypt 比较。用户管理接口只有 ADMIN 能调用（`user:admin`，由 ADMIN 的 `*` 覆盖），任何已登录用户都可以 `POST /api/me/password`。不能删除或降级最后一个 ADMIN。写操作会打 `audit=true` 的 JSON 日志，带 `actor`、`role`、`action`、`target`。
 
 默认集群行使用 `INSERT ... ON CONFLICT (name) DO NOTHING`。多副本同时启动不会因为冲突退出，也不会在每次重启时盖掉控制台改过的白名单或 kubeconfig 路径。要让新的环境变量生效，在控制台改这条连接，或删掉该行后重启。进程白名单仍然是硬上限，所以库里留下的 `*` 也不能超出 `ROUNDJOB_K8S_NAMESPACE_ALLOWLIST`。

@@ -81,29 +81,49 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		var one int
-		err := conn.QueryRow(ctx, `SELECT 1 FROM schema_migrations WHERE version=$1`, name).Scan(&one)
-		if err == nil {
-			continue
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		body, err := migrationFS.ReadFile("sql/" + name)
-		if err != nil {
-			return err
-		}
-		for _, stmt := range splitSQL(string(body)) {
-			if _, err := conn.Exec(ctx, stmt); err != nil {
-				return fmt.Errorf("migration %s: %w", name, err)
-			}
-		}
-		if _, err := conn.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, name); err != nil {
+		if err := s.applyMigration(ctx, conn.Conn(), name); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// applyMigration runs one SQL file and the schema_migrations insert in a
+// single transaction. A failed statement rolls both back, so a later boot retries.
+func (s *Store) applyMigration(ctx context.Context, conn *pgx.Conn, name string) error {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var one int
+	err = tx.QueryRow(ctx, `SELECT 1 FROM schema_migrations WHERE version=$1`, name).Scan(&one)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	body, err := migrationFS.ReadFile("sql/" + name)
+	if err != nil {
+		return err
+	}
+	for _, stmt := range splitSQL(string(body)) {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, name); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// purgeLogsQuery deletes the oldest logs first so a later sweep continues
+// from the next trigger_time instead of an arbitrary id order.
+const purgeLogsQuery = `DELETE FROM job_logs WHERE id IN (
+	SELECT id FROM job_logs WHERE trigger_time < $1 ORDER BY trigger_time ASC, id ASC LIMIT $2
+)`
 
 func splitSQL(sql string) []string {
 	parts := strings.Split(sql, ";")
@@ -186,6 +206,98 @@ func (s *Store) GetUser(ctx context.Context, username string) (store.User, error
 	return u, mapErr(err)
 }
 
+func scanUser(row pgx.Row) (store.User, error) {
+	var u store.User
+	err := row.Scan(&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.CreatedAt, &u.UpdatedAt)
+	return u, err
+}
+
+func (s *Store) GetUserByID(ctx context.Context, id int64) (store.User, error) {
+	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT id, username, password_hash, role, created_at, updated_at FROM users WHERE id=$1`, id))
+	return u, mapErr(err)
+}
+
+func (s *Store) ListUsers(ctx context.Context) ([]store.User, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, username, password_hash, role, created_at, updated_at FROM users ORDER BY username`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.User{}
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateUser(ctx context.Context, id int64, passwordHash, role string) (store.User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return store.User{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	cur, err := scanUser(tx.QueryRow(ctx, `SELECT id, username, password_hash, role, created_at, updated_at FROM users WHERE id=$1 FOR UPDATE`, id))
+	if err != nil {
+		return store.User{}, mapErr(err)
+	}
+	if cur.Role == "ADMIN" && role != "ADMIN" {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE role='ADMIN'`).Scan(&n); err != nil {
+			return store.User{}, err
+		}
+		if n <= 1 {
+			return store.User{}, store.ErrLastAdmin
+		}
+	}
+	hash := passwordHash
+	if hash == "" {
+		hash = cur.PasswordHash
+	}
+	u, err := scanUser(tx.QueryRow(ctx, `UPDATE users SET password_hash=$2, role=$3, updated_at=now() WHERE id=$1
+		RETURNING id, username, password_hash, role, created_at, updated_at`, id, hash, role))
+	if err != nil {
+		return store.User{}, mapErr(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return store.User{}, err
+	}
+	return u, nil
+}
+
+func (s *Store) DeleteUser(ctx context.Context, id int64) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var role string
+	err = tx.QueryRow(ctx, `SELECT role FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&role)
+	if err != nil {
+		return mapErr(err)
+	}
+	if role == "ADMIN" {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE role='ADMIN'`).Scan(&n); err != nil {
+			return err
+		}
+		if n <= 1 {
+			return store.ErrLastAdmin
+		}
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM users WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrNotFound
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Store) HasPermission(ctx context.Context, role, permission string) (bool, error) {
 	var one int
 	err := s.pool.QueryRow(ctx, `SELECT 1 FROM role_permissions WHERE role=$1 AND (permission=$2 OR permission='*') LIMIT 1`, role, permission).Scan(&one)
@@ -199,16 +311,16 @@ func (s *Store) HasPermission(ctx context.Context, role, permission string) (boo
 }
 
 func (s *Store) CreateApp(ctx context.Context, a store.App) (store.App, error) {
-	err := s.pool.QueryRow(ctx, `INSERT INTO apps(app_name, title, address_type, address_list, sort_order)
-		VALUES ($1,$2,$3,$4,$5)
-		RETURNING id, created_at, updated_at`, a.AppName, a.Title, a.AddressType, a.AddressList, a.SortOrder).
+	err := s.pool.QueryRow(ctx, `INSERT INTO apps(app_name, title, address_type, address_list, sort_order, trigger_path)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		RETURNING id, created_at, updated_at`, a.AppName, a.Title, a.AddressType, a.AddressList, a.SortOrder, a.TriggerPath).
 		Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	return a, mapErr(err)
 }
 
 func (s *Store) UpdateApp(ctx context.Context, a store.App) (store.App, error) {
-	err := s.pool.QueryRow(ctx, `UPDATE apps SET title=$2, address_type=$3, address_list=$4, sort_order=$5, updated_at=now()
-		WHERE app_name=$1 RETURNING id, created_at, updated_at`, a.AppName, a.Title, a.AddressType, a.AddressList, a.SortOrder).
+	err := s.pool.QueryRow(ctx, `UPDATE apps SET title=$2, address_type=$3, address_list=$4, sort_order=$5, trigger_path=$6, updated_at=now()
+		WHERE app_name=$1 RETURNING id, created_at, updated_at`, a.AppName, a.Title, a.AddressType, a.AddressList, a.SortOrder, a.TriggerPath).
 		Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
 	return a, mapErr(err)
 }
@@ -226,13 +338,13 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 
 func (s *Store) GetApp(ctx context.Context, name string) (store.App, error) {
 	var a store.App
-	err := s.pool.QueryRow(ctx, `SELECT id, app_name, title, address_type, address_list, sort_order, created_at, updated_at FROM apps WHERE app_name=$1`, name).
-		Scan(&a.ID, &a.AppName, &a.Title, &a.AddressType, &a.AddressList, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt)
+	err := s.pool.QueryRow(ctx, `SELECT id, app_name, title, address_type, address_list, sort_order, trigger_path, created_at, updated_at FROM apps WHERE app_name=$1`, name).
+		Scan(&a.ID, &a.AppName, &a.Title, &a.AddressType, &a.AddressList, &a.SortOrder, &a.TriggerPath, &a.CreatedAt, &a.UpdatedAt)
 	return a, mapErr(err)
 }
 
 func (s *Store) ListApps(ctx context.Context) ([]store.App, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, app_name, title, address_type, address_list, sort_order, created_at, updated_at FROM apps ORDER BY sort_order, app_name`)
+	rows, err := s.pool.Query(ctx, `SELECT id, app_name, title, address_type, address_list, sort_order, trigger_path, created_at, updated_at FROM apps ORDER BY sort_order, app_name`)
 	if err != nil {
 		return nil, err
 	}
@@ -240,7 +352,7 @@ func (s *Store) ListApps(ctx context.Context) ([]store.App, error) {
 	var out []store.App
 	for rows.Next() {
 		var a store.App
-		if err := rows.Scan(&a.ID, &a.AppName, &a.Title, &a.AddressType, &a.AddressList, &a.SortOrder, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		if err := rows.Scan(&a.ID, &a.AppName, &a.Title, &a.AddressType, &a.AddressList, &a.SortOrder, &a.TriggerPath, &a.CreatedAt, &a.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -373,8 +485,11 @@ func (s *Store) InsertLog(ctx context.Context, l store.JobLog) (store.JobLog, er
 	return out, mapErr(err)
 }
 
-func (s *Store) UpdateTriggerResult(ctx context.Context, id int64, address string, code int, msg string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE job_logs SET executor_address=$2, trigger_code=$3, trigger_msg=$4 WHERE id=$1`, id, address, code, msg)
+func (s *Store) UpdateTriggerResult(ctx context.Context, id int64, address string, code int, msg string, attempt int) error {
+	if attempt < 1 {
+		attempt = 1
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE job_logs SET executor_address=$2, trigger_code=$3, trigger_msg=$4, attempt=$5 WHERE id=$1`, id, address, code, msg, attempt)
 	if err != nil {
 		return err
 	}
@@ -454,22 +569,41 @@ func (s *Store) ListLogs(ctx context.Context, f store.LogFilter) ([]store.JobLog
 	return out, total, rows.Err()
 }
 
-func (s *Store) MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (int, int, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE job_logs
+func (s *Store) MarkTimeouts(ctx context.Context, now, staleBefore time.Time) ([]store.JobLog, []store.JobLog, error) {
+	timedOut, err := s.collectLogs(ctx, `UPDATE job_logs
 		SET handle_code=502, handle_msg='execution timeout', handle_time=$1
 		WHERE handle_code=0 AND trigger_code=200 AND executor_timeout>0
 		  AND trigger_time < $1
-		  AND trigger_time + (executor_timeout * interval '1 second') < $1`, now)
+		  AND trigger_time + (executor_timeout * interval '1 second') < $1
+		RETURNING `+logCols, now)
 	if err != nil {
-		return 0, 0, err
+		return nil, nil, err
 	}
-	stale, err := s.pool.Exec(ctx, `UPDATE job_logs
+	stale, err := s.collectLogs(ctx, `UPDATE job_logs
 		SET trigger_code=500, trigger_msg=CASE WHEN trigger_msg='' THEN 'trigger interrupted' ELSE trigger_msg END
-		WHERE trigger_code=0 AND trigger_time < $1`, staleBefore)
+		WHERE trigger_code=0 AND handle_code=0 AND trigger_time < $1
+		RETURNING `+logCols, staleBefore)
 	if err != nil {
-		return int(tag.RowsAffected()), 0, err
+		return timedOut, nil, err
 	}
-	return int(tag.RowsAffected()), int(stale.RowsAffected()), nil
+	return timedOut, stale, nil
+}
+
+func (s *Store) collectLogs(ctx context.Context, query string, arg time.Time) ([]store.JobLog, error) {
+	rows, err := s.pool.Query(ctx, query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.JobLog{}
+	for rows.Next() {
+		l, err := scanLog(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
 
 // PurgeLogs deletes a bounded batch of logs older than before.
@@ -480,9 +614,7 @@ func (s *Store) PurgeLogs(ctx context.Context, before time.Time) (int, error) {
 	const maxBatches = 5
 	total := 0
 	for i := 0; i < maxBatches; i++ {
-		tag, err := s.pool.Exec(ctx, `DELETE FROM job_logs WHERE id IN (
-			SELECT id FROM job_logs WHERE trigger_time < $1 ORDER BY id LIMIT $2
-		)`, before, batch)
+		tag, err := s.pool.Exec(ctx, purgeLogsQuery, before, batch)
 		if err != nil {
 			return total, err
 		}

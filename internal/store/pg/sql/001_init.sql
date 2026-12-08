@@ -35,12 +35,20 @@ CREATE TABLE IF NOT EXISTS apps (
     title TEXT NOT NULL,
     address_type SMALLINT NOT NULL DEFAULT 0,
     address_list TEXT NOT NULL DEFAULT '',
+    trigger_path TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT apps_address_type_chk CHECK (address_type IN (0, 1)),
     CONSTRAINT apps_name_chk CHECK (app_name ~ '^[A-Za-z][A-Za-z0-9_-]{0,63}$'),
-    CONSTRAINT apps_title_chk CHECK (length(btrim(title)) > 0)
+    CONSTRAINT apps_title_chk CHECK (length(btrim(title)) > 0),
+    CONSTRAINT apps_trigger_path_chk CHECK (
+        trigger_path = ''
+        OR (
+            trigger_path ~ '^/[^[:space:]?#]{0,127}$'
+            AND position('..' in trigger_path) = 0
+        )
+    )
 );
 
 CREATE TABLE IF NOT EXISTS jobs (
@@ -104,7 +112,8 @@ CREATE INDEX IF NOT EXISTS job_logs_handle_open_idx
     WHERE handle_code = 0 AND trigger_code = 200 AND executor_timeout > 0;
 CREATE INDEX IF NOT EXISTS job_logs_trigger_open_idx
     ON job_logs (trigger_time)
-    WHERE trigger_code = 0;
+    WHERE trigger_code = 0 AND handle_code = 0;
+CREATE INDEX IF NOT EXISTS job_logs_app_id_idx ON job_logs (app_name, id DESC);
 
 CREATE TABLE IF NOT EXISTS k8s_clusters (
     id BIGSERIAL PRIMARY KEY,

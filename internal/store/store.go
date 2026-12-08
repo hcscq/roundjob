@@ -19,6 +19,8 @@ var (
 	// ErrTerminal is a job log whose handle result is already final.
 	// A later callback must not overwrite it.
 	ErrTerminal = errors.New("terminal state")
+	// ErrLastAdmin is a delete or demotion that would leave no ADMIN.
+	ErrLastAdmin = errors.New("last admin")
 )
 
 // User is an operator account. PasswordHash is never serialized to the console.
@@ -35,11 +37,15 @@ type User struct {
 // AddressType 0 discovers instances from the Redis registry.
 // AddressType 1 uses AddressList (comma-separated), which does not expire.
 type App struct {
-	ID          int64     `json:"id"`
-	AppName     string    `json:"appName"`
-	Title       string    `json:"title"`
-	AddressType int       `json:"addressType"`
-	AddressList string    `json:"addressList"`
+	ID          int64  `json:"id"`
+	AppName     string `json:"appName"`
+	Title       string `json:"title"`
+	AddressType int    `json:"addressType"`
+	AddressList string `json:"addressList"`
+	// TriggerPath is the executor trigger path for this app.
+	// Empty inherits ROUNDJOB_EXECUTOR_TRIGGER_PATH. "/run" is xxl-job 2.x.
+	// "/trigger" is xxl-job-core 3.5.0. Any other absolute path is allowed.
+	TriggerPath string    `json:"triggerPath"`
 	SortOrder   int       `json:"sortOrder"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
@@ -128,6 +134,13 @@ type Repository interface {
 	CountUsers(ctx context.Context) (int, error)
 	CreateUser(ctx context.Context, username, passwordHash, role string) error
 	GetUser(ctx context.Context, username string) (User, error)
+	GetUserByID(ctx context.Context, id int64) (User, error)
+	ListUsers(ctx context.Context) ([]User, error)
+	// UpdateUser changes role and, when passwordHash is not empty, the password.
+	// Demoting the last ADMIN returns ErrLastAdmin.
+	UpdateUser(ctx context.Context, id int64, passwordHash, role string) (User, error)
+	// DeleteUser removes the account. Deleting the last ADMIN returns ErrLastAdmin.
+	DeleteUser(ctx context.Context, id int64) error
 	HasPermission(ctx context.Context, role, permission string) (bool, error)
 
 	CreateApp(ctx context.Context, a App) (App, error)
@@ -145,11 +158,16 @@ type Repository interface {
 	SetJobEnabled(ctx context.Context, id int64, enabled bool) error
 
 	InsertLog(ctx context.Context, l JobLog) (JobLog, error)
-	UpdateTriggerResult(ctx context.Context, id int64, address string, code int, msg string) error
+	// UpdateTriggerResult stores the trigger outcome and the attempt that produced it.
+	// attempt is the 1-based try count, including failRetryCount retries.
+	UpdateTriggerResult(ctx context.Context, id int64, address string, code int, msg string, attempt int) error
 	UpdateHandleResult(ctx context.Context, id int64, code int, msg string, when time.Time) error
 	GetLog(ctx context.Context, id int64) (JobLog, error)
 	ListLogs(ctx context.Context, f LogFilter) ([]JobLog, int, error)
-	MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (handleTimeouts, staleTriggers int, err error)
+	// MarkTimeouts closes open rows.
+	// handleTimeouts are executions past executor_timeout (handle code 502).
+	// staleTriggers are rows still at trigger_code 0 and handle_code 0.
+	MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (handleTimeouts, staleTriggers []JobLog, err error)
 	// PurgeLogs deletes logs whose trigger_time is strictly before the cutoff.
 	// It removes a bounded batch so one sweep cannot hold a long lock.
 	// The next sweep continues. A zero or negative cutoff is not used by the scheduler.

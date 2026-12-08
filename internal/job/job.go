@@ -33,11 +33,16 @@ const (
 
 var appNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 
-// NormalizeApp trims fields and checks the app name and address mode.
+// NormalizeApp trims fields and checks the app name, trigger path, and address mode.
 func NormalizeApp(a *store.App) error {
 	a.AppName = strings.TrimSpace(a.AppName)
 	a.Title = strings.TrimSpace(a.Title)
 	a.AddressList = strings.TrimSpace(a.AddressList)
+	path, err := NormalizeTriggerPath(a.TriggerPath)
+	if err != nil {
+		return err
+	}
+	a.TriggerPath = path
 	if !appNameRe.MatchString(a.AppName) {
 		return fmt.Errorf("appName must match %s", appNameRe.String())
 	}
@@ -125,12 +130,31 @@ func NormalizeJob(j *store.Job) error {
 	return nil
 }
 
+// NormalizeTriggerPath accepts an empty path (inherit the process default),
+// "/run", "/trigger", or any other absolute path. Relative paths are rejected.
+func NormalizeTriggerPath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", nil
+	}
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, " \t?#\\") || strings.Contains(p, "..") || len(p) > 128 {
+		return "", fmt.Errorf("triggerPath must be empty or an absolute path such as /run or /trigger")
+	}
+	return p, nil
+}
+
+// NormalizeAddress trims space and trailing slashes so registry keys and
+// manual lists do not store the same executor twice.
+func NormalizeAddress(addr string) string {
+	return strings.TrimRight(strings.TrimSpace(addr), "/")
+}
+
 // ManualAddresses splits a comma-separated address list, trims, and dedupes.
 func ManualAddresses(list string) []string {
 	seen := map[string]struct{}{}
 	var out []string
 	for _, part := range strings.Split(list, ",") {
-		addr := strings.TrimSpace(part)
+		addr := NormalizeAddress(part)
 		if addr == "" {
 			continue
 		}

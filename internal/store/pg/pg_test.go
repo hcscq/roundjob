@@ -55,7 +55,7 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	if !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("unique index: %v", err)
 	}
-	if err := s.UpdateTriggerResult(ctx, logRow.ID, "http://10.0.0.1:9999/", 200, "ok"); err != nil {
+	if err := s.UpdateTriggerResult(ctx, logRow.ID, "http://10.0.0.1:9999/", 200, "ok", 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.UpdateHandleResult(ctx, logRow.ID, 200, "done", time.Now()); err != nil {
@@ -65,7 +65,7 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 		t.Fatalf("overwrite err %v", err)
 	}
 	kept, err := s.GetLog(ctx, logRow.ID)
-	if err != nil || kept.HandleCode != 200 || kept.HandleMsg != "done" {
+	if err != nil || kept.HandleCode != 200 || kept.HandleMsg != "done" || kept.Attempt != 3 {
 		t.Fatalf("%+v %v", kept, err)
 	}
 	if err := s.DeleteApp(ctx, name); !errors.Is(err, store.ErrInUse) {
@@ -107,8 +107,15 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'job_logs_trigger_open_idx'`).Scan(&triggerIdx); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(handleIdx, "handle_code = 0") || !strings.Contains(triggerIdx, "trigger_code = 0") {
+	if !strings.Contains(handleIdx, "handle_code = 0") || !strings.Contains(triggerIdx, "trigger_code = 0") || !strings.Contains(triggerIdx, "handle_code = 0") {
 		t.Fatalf("indexes %s %s", handleIdx, triggerIdx)
+	}
+	var appIdx string
+	if err := s.pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'job_logs_app_id_idx'`).Scan(&appIdx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(appIdx, "app_name") {
+		t.Fatalf("app index %s", appIdx)
 	}
 	recent := time.Now()
 	old := recent.Add(-48 * time.Hour)
@@ -129,6 +136,33 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	}
 	if _, err := s.GetLog(ctx, logRow.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("fixture log older than retention was kept: %v", err)
+	}
+}
+
+func TestPurgeSQLOrdersByTriggerTime(t *testing.T) {
+	if !strings.Contains(purgeLogsQuery, "ORDER BY trigger_time ASC") {
+		t.Fatal(purgeLogsQuery)
+	}
+}
+
+func TestSQLFilesAreRegular(t *testing.T) {
+	for _, dir := range []string{"sql", "../../../migrations"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			t.Fatalf("no sql in %s", dir)
+		}
+		for _, e := range entries {
+			info, err := os.Lstat(dir + "/" + e.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				t.Fatalf("%s/%s is a symlink", dir, e.Name())
+			}
+		}
 	}
 }
 

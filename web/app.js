@@ -57,6 +57,17 @@ const I18N = {
     retry: "失败重试",
     author: "负责人",
     alarm: "报警邮箱",
+    alarmHelp: "报警邮箱只作为路由元数据放进告警 JSON，RoundJob 不发邮件。配置 ROUNDJOB_ALERT_WEBHOOK_URL 后，触发失败、执行码 ≥ 500 或超时 502 会异步 POST 到该地址，可接到 Alertmanager 或其它 Webhook。未配置时不会发出告警。",
+    triggerPath: "触发路径",
+    triggerInherit: "继承全局 ROUNDJOB_EXECUTOR_TRIGGER_PATH",
+    triggerParamHint: "留空则使用任务上保存的参数。填写后只覆盖这一次触发。",
+    loadMore: "继续加载",
+    users: "用户",
+    changePassword: "修改密码",
+    currentPassword: "当前密码",
+    newPassword: "新密码",
+    newUser: "新建用户",
+    role: "角色",
     enabled: "启用",
     cronHelp: "示例：0 0/1 * * * ? 。星期从 1=周日。限制星期时日字段用 ?，不要用 *。",
     routeHelp: "APP_ROUND：同一 AppName 共用 Redis 游标 route:app:{app}:rr。JOB_ROUND：每个任务独立游标，第一次触发都会从排序后的第一台开始。FAILOVER：按地址排序做 /beat。BUSYOVER：按同一顺序对当前任务调用 /idleBeat，选用第一台空闲实例；全忙或探测失败则本次触发失败。idleBeat 只表示这个 jobId 是否空闲，不是跨任务负载均衡。",
@@ -158,6 +169,17 @@ const I18N = {
     retry: "Fail retries",
     author: "Author",
     alarm: "Alarm email",
+    alarmHelp: "Alarm email is routing metadata in the alert JSON. RoundJob does not send mail. Set ROUNDJOB_ALERT_WEBHOOK_URL to POST failures (trigger failure, handle code ≥ 500, or timeout 502) to Alertmanager or another webhook. With no URL, nothing is sent.",
+    triggerPath: "Trigger path",
+    triggerInherit: "Inherit ROUNDJOB_EXECUTOR_TRIGGER_PATH",
+    triggerParamHint: "Leave blank to use the saved parameter. A value overrides it for this trigger only.",
+    loadMore: "Load more",
+    users: "Users",
+    changePassword: "Change password",
+    currentPassword: "Current password",
+    newPassword: "New password",
+    newUser: "New user",
+    role: "Role",
     enabled: "Enabled",
     cronHelp: "Example: 0 0/1 * * * ?. Weekday 1=Sunday. Use ? in the day-of-month field when restricting weekdays.",
     routeHelp: "APP_ROUND shares route:app:{app}:rr across every job in the app. JOB_ROUND keeps a private cursor, so each job's first fire starts at the first sorted address. FAILOVER heartbeats with /beat in address order. BUSYOVER calls /idleBeat for this job in that same order and uses the first idle instance. If every instance is busy or the idle check fails, the trigger fails. idleBeat is per job id, not cross-job load balancing.",
@@ -278,6 +300,15 @@ function go(page) {
   render();
 }
 
+function canWrite() {
+  const role = state.me && state.me.role;
+  return role === "ADMIN" || role === "OPERATOR";
+}
+
+function isAdmin() {
+  return state.me && state.me.role === "ADMIN";
+}
+
 function pill(code, kind) {
   if (kind === "handle" && code === 0) return `<span class="pill warn">${esc(t("running"))}</span>`;
   if (kind === "trigger" && code === 0) return `<span class="pill warn">${esc(t("pending"))}</span>`;
@@ -304,11 +335,13 @@ function layout(title, hint, body) {
         <div class="brand"><strong>RoundJob</strong><span>${esc(t("brandSub"))}</span></div>
         <div class="nav-label">「${esc(t("menuExec"))}」</div>
         ${pages.map(([id, label]) => item(id, label)).join("")}
+        ${isAdmin() ? item("users", t("users")) : ""}
         <div class="nav-label">「${esc(t("menuK8s"))}」</div>
         ${k8s.map(([id, label]) => item(id, label)).join("")}
         <div class="side-foot">
           <div>${esc(state.me ? state.me.sub + " · " + state.me.role : "")}</div>
           <div class="mono" id="instance-line"></div>
+          <button data-action="change-password" type="button">${esc(t("changePassword"))}</button>
           <button data-action="lang" type="button">${esc(t("lang"))}</button>
           <button data-action="logout" type="button">${esc(t("logout"))}</button>
         </div>
@@ -353,6 +386,7 @@ async function render() {
     apps: renderApps,
     jobs: renderJobs,
     logs: renderLogs,
+    users: renderUsers,
     clusters: renderClusters,
     cronjobs: renderCronJobs,
   };
@@ -391,32 +425,32 @@ async function renderDashboard() {
 async function renderApps() {
   const data = await api("/api/apps");
   const items = data.items || [];
-  const blocks = [];
-  for (const a of items) {
-    let machines = [];
-    try { machines = (await api("/api/apps/" + encodeURIComponent(a.appName) + "/instances")).items || []; }
-    catch (e) { machines = []; }
-    const rows = machines.map((m) => `<tr><td class="mono">${esc(m.address)}</td><td>${m.static ? esc(t("staticAddr")) : esc(m.ttlSeconds + "s")}</td></tr>`).join("");
-    blocks.push(`<div class="panel" style="margin-bottom:12px">
+  const write = canWrite();
+  const machines = await Promise.all(items.map(async (a) => {
+    try { return (await api("/api/apps/" + encodeURIComponent(a.appName) + "/instances")).items || []; }
+    catch (e) { return []; }
+  }));
+  const blocks = items.map((a, i) => {
+    const rows = machines[i].map((m) => `<tr><td class="mono">${esc(m.address)}</td><td>${m.static ? esc(t("staticAddr")) : esc(m.ttlSeconds + "s")}</td></tr>`).join("");
+    const actions = write ? `<button class="btn ghost small" data-action="edit-app" data-name="${esc(a.appName)}">${esc(t("edit"))}</button>
+          <button class="btn bad small" data-action="delete-app" data-name="${esc(a.appName)}">${esc(t("del"))}</button>` : "";
+    return `<div class="panel" style="margin-bottom:12px">
       <table><thead><tr><th>${esc(t("appName"))}</th><th>${esc(t("title"))}</th><th>${esc(t("addressType"))}</th><th></th></tr></thead>
       <tbody><tr>
         <td class="mono">${esc(a.appName)}</td>
         <td>${esc(a.title)}</td>
         <td>${a.addressType === 1 ? esc(t("manual")) : esc(t("auto"))}</td>
-        <td class="actions">
-          <button class="btn ghost small" data-action="edit-app" data-name="${esc(a.appName)}">${esc(t("edit"))}</button>
-          <button class="btn bad small" data-action="delete-app" data-name="${esc(a.appName)}">${esc(t("del"))}</button>
-        </td>
+        <td class="actions">${actions}</td>
       </tr></tbody></table>
       <div style="padding:8px 12px"><strong>${esc(t("onlineMachines"))}</strong>
         ${rows ? `<table><tbody>${rows}</tbody></table>` : `<div class="empty">—</div>`}
       </div>
-    </div>`);
-  }
+    </div>`;
+  });
   state.cache.apps = items;
   return layout(t("apps"), "", `
     <div class="toolbar">
-      <button class="btn" data-action="new-app">${esc(t("newApp"))}</button>
+      ${write ? `<button class="btn" data-action="new-app">${esc(t("newApp"))}</button>` : ""}
       <button class="btn ghost" data-action="refresh">${esc(t("refresh"))}</button>
     </div>
     ${blocks.join("") || `<div class="panel"><div class="empty">${esc(t("emptyApps"))}</div></div>`}
@@ -440,17 +474,17 @@ async function renderJobs() {
     <td class="mono">${esc(j.cron)}</td>
     <td>${esc(j.routeStrategy)}</td>
     <td>${j.enabled ? `<span class="pill good">${esc(t("enabled"))}</span>` : `<span class="pill">${esc(t("disable"))}</span>`}</td>
-    <td class="actions">
+    <td class="actions">${canWrite() ? `
       <button class="btn small" data-action="trigger-job" data-id="${j.id}">${esc(t("trigger"))}</button>
       <button class="btn ghost small" data-action="${j.enabled ? "disable-job" : "enable-job"}" data-id="${j.id}">${esc(j.enabled ? t("disable") : t("enable"))}</button>
       <button class="btn ghost small" data-action="edit-job" data-id="${j.id}">${esc(t("edit"))}</button>
-      <button class="btn bad small" data-action="delete-job" data-id="${j.id}">${esc(t("del"))}</button>
+      <button class="btn bad small" data-action="delete-job" data-id="${j.id}">${esc(t("del"))}</button>` : ""}
     </td>
   </tr>`).join("");
   const options = [`<option value="">${esc(t("filterApp"))}</option>`].concat(apps.map((a) => `<option value="${esc(a.appName)}" ${a.appName === state.jobApp ? "selected" : ""}>${esc(a.appName)}</option>`)).join("");
   return layout(t("jobs"), t("routeHelp"), `
     <div class="toolbar">
-      <button class="btn" data-action="new-job">${esc(t("newJob"))}</button>
+      ${canWrite() ? `<button class="btn" data-action="new-job">${esc(t("newJob"))}</button>` : ""}
       <select data-action="filter-job-app">${options}</select>
       <button class="btn ghost" data-action="refresh">${esc(t("refresh"))}</button>
     </div>
@@ -489,8 +523,8 @@ async function renderLogs() {
   if (state.detail) {
     detail = `<div class="panel" style="margin-top:12px;padding:12px">
       <div class="row"><strong>log ${state.detail.id}</strong>
-        <button class="btn warn small" data-action="kill-log" data-id="${state.detail.id}">${esc(t("kill"))}</button>
-        <button class="btn ghost small" data-action="more-log" data-id="${state.detail.id}">${esc(t("execLog"))}</button>
+        ${canWrite() ? `<button class="btn warn small" data-action="kill-log" data-id="${state.detail.id}">${esc(t("kill"))}</button>` : ""}
+        ${state.detail.execEnd ? "" : `<button class="btn ghost small" data-action="more-log" data-id="${state.detail.id}">${esc(state.detail.execLog ? t("loadMore") : t("execLog"))}</button>`}
       </div>
       <p class="help">${esc(t("triggerCode"))}</p>
       <div class="pre">${esc(state.detail.triggerMsg || "")}</div>
@@ -558,10 +592,10 @@ async function renderCronJobs() {
     <td>${c.suspend ? `<span class="pill warn">${esc(t("suspend"))}</span>` : `<span class="pill good">${esc(t("activeState"))}</span>`}</td>
     <td>${esc(c.active)}</td>
     <td class="mono">${esc(c.lastScheduleTime || "")}</td>
-    <td class="actions">
+    <td class="actions">${canWrite() ? `
       <button class="btn small" data-action="trigger-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(t("trigger"))}</button>
       <button class="btn ghost small" data-action="${c.suspend ? "resume-cj" : "suspend-cj"}" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}">${esc(c.suspend ? t("resume") : t("suspend"))}</button>
-      <button class="btn ghost small" data-action="edit-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}" data-schedule="${esc(c.schedule)}" data-policy="${esc(c.concurrencyPolicy || "Allow")}" data-tz="${esc(c.timeZone || "")}">${esc(t("edit"))}</button>
+      <button class="btn ghost small" data-action="edit-cj" data-ns="${esc(c.namespace)}" data-name="${esc(c.name)}" data-schedule="${esc(c.schedule)}" data-policy="${esc(c.concurrencyPolicy || "Allow")}" data-tz="${esc(c.timeZone || "")}">${esc(t("edit"))}</button>` : ""}
     </td>
   </tr>`).join("");
   return layout(t("cronjobs"), "", `
@@ -575,6 +609,56 @@ async function renderCronJobs() {
     <div class="panel"><table><thead><tr>
       <th>${esc(t("namespace"))}</th><th>${esc(t("name"))}</th><th>${esc(t("schedule"))}</th><th></th><th>${esc(t("active"))}</th><th>${esc(t("last"))}</th><th></th>
     </tr></thead><tbody>${rows || `<tr><td colspan="7" class="empty">${esc(t("emptyCron"))}</td></tr>`}</tbody></table></div>
+  `);
+}
+
+function triggerPathOptions(current) {
+  const opts = [
+    ["", t("triggerInherit")],
+    ["/run", "/run (2.x)"],
+    ["/trigger", "/trigger (3.5.0)"],
+  ];
+  if (current && current !== "/run" && current !== "/trigger") opts.push([current, current]);
+  return opts.map(([v, label]) => `<option value="${esc(v)}" ${current === v ? "selected" : ""}>${esc(label)}</option>`).join("");
+}
+
+function triggerForm(id) {
+  return `<form data-form="trigger" class="grid-form">
+    <input type="hidden" name="id" value="${esc(id)}">
+    <label class="field span-2">${esc(t("param"))}<input name="executorParam" placeholder="${esc(t("triggerParamHint"))}"></label>
+    <div class="span-2 help">${esc(t("triggerParamHint"))}</div>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("trigger"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+function passwordForm() {
+  return `<form data-form="password" class="grid-form">
+    <label class="field span-2">${esc(t("currentPassword"))}<input name="currentPassword" type="password" required></label>
+    <label class="field span-2">${esc(t("newPassword"))}<input name="newPassword" type="password" required minlength="8"></label>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+function userForm() {
+  return `<form data-form="user" class="grid-form">
+    <label class="field">${esc(t("username"))}<input name="username" required></label>
+    <label class="field">${esc(t("password"))}<input name="password" type="password" required minlength="8"></label>
+    <label class="field">${esc(t("role"))}<select name="role"><option>OPERATOR</option><option>VIEWER</option><option>ADMIN</option></select></label>
+    <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
+  </form>`;
+}
+
+async function renderUsers() {
+  if (!isAdmin()) return layout(t("users"), "", `<div class="empty">—</div>`);
+  const data = await api("/api/users");
+  const rows = (data.items || []).map((u) => `<tr>
+    <td>${u.id}</td><td class="mono">${esc(u.username)}</td><td>${esc(u.role)}</td>
+    <td class="actions"><button class="btn bad small" data-action="delete-user" data-id="${u.id}">${esc(t("del"))}</button></td>
+  </tr>`).join("");
+  return layout(t("users"), "", `
+    <div class="toolbar"><button class="btn" data-action="new-user">${esc(t("newUser"))}</button></div>
+    <div class="panel"><table><thead><tr><th>ID</th><th>${esc(t("username"))}</th><th>${esc(t("role"))}</th><th></th></tr></thead>
+    <tbody>${rows || `<tr><td colspan="4" class="empty">—</td></tr>`}</tbody></table></div>
   `);
 }
 
@@ -602,7 +686,8 @@ function appForm(a) {
       <option value="1" ${a.addressType === 1 ? "selected" : ""}>${esc(t("manual"))}</option>
     </select></label>
     <label class="field">${esc(t("sort"))}<input name="sortOrder" type="number" value="${esc(a.sortOrder || 0)}"></label>
-    <label class="field span-2">${esc(t("addressList"))}<input name="addressList" value="${esc(a.addressList || "")}" placeholder="http://10.0.0.1:9999/"></label>
+    <label class="field span-2">${esc(t("addressList"))}<input name="addressList" value="${esc(a.addressList || "")}" placeholder="http://10.0.0.1:9999"></label>
+    <label class="field span-2">${esc(t("triggerPath"))}<select name="triggerPath">${triggerPathOptions(a.triggerPath || "")}</select></label>
     <div class="span-2 help">${esc(t("manualHelp"))}</div>
     <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
   </form>`;
@@ -631,6 +716,7 @@ function jobForm(j) {
     <label class="field">${esc(t("timeout"))}<input name="executorTimeout" type="number" min="0" value="${esc(j.executorTimeout || 0)}"></label>
     <label class="field">${esc(t("retry"))}<input name="failRetryCount" type="number" min="0" max="10" value="${esc(j.failRetryCount || 0)}"></label>
     <label class="field">${esc(t("alarm"))}<input name="alarmEmail" value="${esc(j.alarmEmail || "")}"></label>
+    <div class="span-2 help">${esc(t("alarmHelp"))}</div>
     <label class="field check span-2"><input name="enabled" type="checkbox" ${j.enabled ? "checked" : ""}> ${esc(t("enabled"))}</label>
     <div class="span-2 help">${esc(t("blockHelp"))}</div>
     <div class="span-2 modal-actions"><button class="btn" type="submit">${esc(t("save"))}</button><button class="btn ghost" type="button" data-action="modal-close">${esc(t("cancel"))}</button></div>
@@ -730,9 +816,21 @@ document.getElementById("app").addEventListener("click", async (ev) => {
       return render();
     }
     if (action === "trigger-job") {
-      const log = await api("/api/jobs/" + btn.dataset.id + "/trigger", { method: "POST", body: "{}" });
-      toast("log " + log.id + " → " + (log.executorAddress || log.triggerCode));
-      return;
+      state.modal = { title: t("trigger"), body: triggerForm(btn.dataset.id) };
+      return render();
+    }
+    if (action === "change-password") {
+      state.modal = { title: t("changePassword"), body: passwordForm() };
+      return render();
+    }
+    if (action === "new-user") {
+      state.modal = { title: t("newUser"), body: userForm() };
+      return render();
+    }
+    if (action === "delete-user") {
+      if (!confirm(t("confirmDel"))) return;
+      await api("/api/users/" + btn.dataset.id, { method: "DELETE" });
+      return render();
     }
     if (action === "filter-job-app") return;
     if (action === "filter-logs") {
@@ -742,12 +840,22 @@ document.getElementById("app").addEventListener("click", async (ev) => {
       return render();
     }
     if (action === "open-log" || action === "more-log") {
+      const prev = state.detail && String(state.detail.id) === String(btn.dataset.id) ? state.detail : null;
       const log = await api("/api/logs/" + btn.dataset.id);
-      if (action === "more-log" || state.page === "logs") {
+      if (action === "more-log" && prev) {
+        log.execLog = prev.execLog || "";
+        log.execNext = prev.execNext || 1;
+        log.execEnd = !!prev.execEnd;
+      }
+      if (!log.execEnd) {
+        const from = action === "more-log" && log.execNext ? log.execNext : 1;
         try {
-          const body = await api("/api/logs/" + btn.dataset.id + "/executor-log?fromLineNum=1");
-          log.execLog = body.logContent || "";
-        } catch (e) { log.execLog = e.message; }
+          const body = await api("/api/logs/" + btn.dataset.id + "/executor-log?fromLineNum=" + from);
+          log.execLog = (log.execLog || "") + (body.logContent || "");
+          const to = Number(body.toLineNum || 0);
+          log.execNext = (to > 0 ? to : from) + 1;
+          log.execEnd = !!body.isEnd;
+        } catch (e) { log.execLog = (log.execLog || "") + e.message; log.execEnd = true; }
       }
       state.page = "logs";
       state.detail = log;
@@ -889,6 +997,7 @@ document.getElementById("app").addEventListener("submit", async (ev) => {
         addressType: Number(fd.get("addressType")),
         addressList: String(fd.get("addressList") || ""),
         sortOrder: Number(fd.get("sortOrder") || 0),
+        triggerPath: String(fd.get("triggerPath") || ""),
       };
       const original = fd.get("original");
       if (original) await api("/api/apps/" + encodeURIComponent(original), { method: "PUT", body: JSON.stringify(body) });
@@ -916,6 +1025,33 @@ document.getElementById("app").addEventListener("submit", async (ev) => {
       const id = fd.get("id");
       if (id) await api("/api/jobs/" + id, { method: "PUT", body: JSON.stringify(body) });
       else await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+      state.modal = null;
+      return render();
+    }
+    if (form.dataset.form === "trigger") {
+      const param = String(fd.get("executorParam") || "");
+      const body = {};
+      if (param !== "") body.executorParam = param;
+      const log = await api("/api/jobs/" + fd.get("id") + "/trigger", { method: "POST", body: JSON.stringify(body) });
+      state.modal = null;
+      toast("log " + log.id + " → " + (log.executorAddress || log.triggerCode));
+      return render();
+    }
+    if (form.dataset.form === "password") {
+      await api("/api/me/password", { method: "POST", body: JSON.stringify({
+        currentPassword: fd.get("currentPassword"),
+        newPassword: fd.get("newPassword"),
+      }) });
+      state.modal = null;
+      toast(t("save"));
+      return render();
+    }
+    if (form.dataset.form === "user") {
+      await api("/api/users", { method: "POST", body: JSON.stringify({
+        username: fd.get("username"),
+        password: fd.get("password"),
+        role: fd.get("role"),
+      }) });
       state.modal = null;
       return render();
     }
@@ -961,6 +1097,7 @@ window.addEventListener("hashchange", () => {
   if (page && page !== state.page) {
     state.page = page;
     state.modal = null;
+    state.detail = null;
     render();
   }
 });

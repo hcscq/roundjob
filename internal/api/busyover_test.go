@@ -120,7 +120,7 @@ func TestAPIBusyoverPrefersIdleExecutor(t *testing.T) {
 	if err := json.Unmarshal(raw, &row); err != nil {
 		t.Fatal(err)
 	}
-	if row.TriggerCode != xxl.CodeSuccess || row.ExecutorAddress != nodes[1].addr || row.RouteStrategy != "BUSYOVER" {
+	if row.TriggerCode != xxl.CodeSuccess || row.ExecutorAddress != strings.TrimRight(nodes[1].addr, "/") || row.RouteStrategy != "BUSYOVER" {
 		t.Fatalf("%+v", row)
 	}
 	if len(nodes[0].ex.Runs()) != 0 || len(nodes[1].ex.Runs()) != 1 {

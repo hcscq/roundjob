@@ -164,6 +164,23 @@ func TestUnknownEnvIsRejected(t *testing.T) {
 	}
 }
 
+func TestAlertWebhookUsesAddressPolicy(t *testing.T) {
+	c := Config{
+		Env: "development", DatabaseURL: "postgres://localhost/roundjob", RedisAddr: "127.0.0.1:6379",
+		RegistryTTL: time.Second, TriggerLockTTL: time.Second, ExecutorHTTPTimeout: time.Second,
+		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run", Timezone: "UTC",
+		AlertWebhookURL: "http://169.254.169.254/alert", AlertWebhookTimeout: time.Second,
+	}
+	if err := c.Validate(); err == nil {
+		t.Fatal("metadata webhook")
+	}
+	c.AlertWebhookURL = ""
+	c.AlertWebhookTimeout = 0
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPrefixNormalization(t *testing.T) {
 	t.Setenv("ROUNDJOB_XXL_PREFIX", "xxl-job-admin/")
 	t.Setenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "run")

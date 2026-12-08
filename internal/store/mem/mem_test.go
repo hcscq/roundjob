@@ -86,6 +86,87 @@ func TestMissingAppIsInvalidReference(t *testing.T) {
 	}
 }
 
+func TestUpdateTriggerResultStoresAttempt(t *testing.T) {
+	s := New()
+	ctx := context.Background()
+	row, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: time.Now(), TriggerTimeMs: 1, Attempt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateTriggerResult(ctx, row.ID, "http://10.0.0.1:9999", 500, "fail", 3); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetLog(ctx, row.ID)
+	if err != nil || got.Attempt != 3 || got.TriggerCode != 500 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestMarkTimeoutsLeavesHandledRows(t *testing.T) {
+	s := New()
+	ctx := context.Background()
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	handled, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: old, TriggerTimeMs: 1, TriggerCode: 0, HandleCode: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: old, TriggerTimeMs: 2, TriggerCode: 0, HandleCode: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.InsertLog(ctx, store.JobLog{
+		JobID: 1, TriggerTime: old, TriggerTimeMs: 3, TriggerCode: 200, HandleCode: 0, ExecutorTimeout: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timedOut, stale, err := s.MarkTimeouts(ctx, now, now.Add(-time.Minute))
+	if err != nil || len(timedOut) != 1 || len(stale) != 1 {
+		t.Fatalf("timeouts %d stale %d %v", len(timedOut), len(stale), err)
+	}
+	got, err := s.GetLog(ctx, handled.ID)
+	if err != nil || got.TriggerCode != 0 || got.HandleCode != 200 {
+		t.Fatalf("handled row changed %+v", got)
+	}
+	got, err = s.GetLog(ctx, open.ID)
+	if err != nil || got.TriggerCode != 500 || got.HandleCode != 0 {
+		t.Fatalf("stale %+v", got)
+	}
+	got, err = s.GetLog(ctx, running.ID)
+	if err != nil || got.HandleCode != 502 {
+		t.Fatalf("timeout %+v", got)
+	}
+}
+
+func TestPurgeLogsDeletesOldestFirst(t *testing.T) {
+	prev := purgeBatch
+	purgeBatch = 1
+	t.Cleanup(func() { purgeBatch = prev })
+	s := New()
+	ctx := context.Background()
+	older := time.Now().Add(-72 * time.Hour)
+	newer := time.Now().Add(-48 * time.Hour)
+	first, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: older, TriggerTimeMs: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: newer, TriggerTimeMs: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.PurgeLogs(ctx, time.Now().Add(-24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("purged %d %v", n, err)
+	}
+	if _, err := s.GetLog(ctx, first.ID); err == nil {
+		t.Fatal("oldest row was kept")
+	}
+	if _, err := s.GetLog(ctx, second.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPurgeLogsDropsOnlyOldRows(t *testing.T) {
 	s := New()
 	ctx := context.Background()

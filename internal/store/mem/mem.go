@@ -89,6 +89,79 @@ func (s *Store) GetUser(_ context.Context, username string) (store.User, error) 
 	return u, nil
 }
 
+func (s *Store) userByID(id int64) (store.User, bool) {
+	for _, u := range s.users {
+		if u.ID == id {
+			return u, true
+		}
+	}
+	return store.User{}, false
+}
+
+func (s *Store) adminCount() int {
+	n := 0
+	for _, u := range s.users {
+		if u.Role == "ADMIN" {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Store) GetUserByID(_ context.Context, id int64) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u, ok := s.userByID(id)
+	if !ok {
+		return store.User{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+func (s *Store) ListUsers(context.Context) ([]store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.User, 0, len(s.users))
+	for _, u := range s.users {
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Username < out[j].Username })
+	return out, nil
+}
+
+func (s *Store) UpdateUser(_ context.Context, id int64, passwordHash, role string) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.userByID(id)
+	if !ok {
+		return store.User{}, store.ErrNotFound
+	}
+	if cur.Role == "ADMIN" && role != "ADMIN" && s.adminCount() <= 1 {
+		return store.User{}, store.ErrLastAdmin
+	}
+	if passwordHash != "" {
+		cur.PasswordHash = passwordHash
+	}
+	cur.Role = role
+	cur.UpdatedAt = time.Now()
+	s.users[cur.Username] = cur
+	return cur, nil
+}
+
+func (s *Store) DeleteUser(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.userByID(id)
+	if !ok {
+		return store.ErrNotFound
+	}
+	if cur.Role == "ADMIN" && s.adminCount() <= 1 {
+		return store.ErrLastAdmin
+	}
+	delete(s.users, cur.Username)
+	return nil
+}
+
 func (s *Store) HasPermission(_ context.Context, role, permission string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -275,16 +348,20 @@ func (s *Store) InsertLog(_ context.Context, l store.JobLog) (store.JobLog, erro
 	return l, nil
 }
 
-func (s *Store) UpdateTriggerResult(_ context.Context, id int64, address string, code int, msg string) error {
+func (s *Store) UpdateTriggerResult(_ context.Context, id int64, address string, code int, msg string, attempt int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	l, ok := s.logs[id]
 	if !ok {
 		return store.ErrNotFound
 	}
+	if attempt < 1 {
+		attempt = 1
+	}
 	l.ExecutorAddress = address
 	l.TriggerCode = code
 	l.TriggerMsg = msg
+	l.Attempt = attempt
 	s.logs[id] = l
 	return nil
 }
@@ -340,10 +417,10 @@ func (s *Store) ListLogs(_ context.Context, f store.LogFilter) ([]store.JobLog, 
 	return pageSliceLog(all, f.Page, f.PageSize), len(all), nil
 }
 
-func (s *Store) MarkTimeouts(_ context.Context, now, staleBefore time.Time) (int, int, error) {
+func (s *Store) MarkTimeouts(_ context.Context, now, staleBefore time.Time) ([]store.JobLog, []store.JobLog, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	handleN, staleN := 0, 0
+	var timedOut, stale []store.JobLog
 	for id, l := range s.logs {
 		if l.HandleCode == 0 && l.TriggerCode == 200 && l.ExecutorTimeout > 0 && l.TriggerTime.Add(time.Duration(l.ExecutorTimeout)*time.Second).Before(now) {
 			t := now
@@ -351,39 +428,55 @@ func (s *Store) MarkTimeouts(_ context.Context, now, staleBefore time.Time) (int
 			l.HandleMsg = "execution timeout"
 			l.HandleTime = &t
 			s.logs[id] = l
-			handleN++
+			timedOut = append(timedOut, l)
 			continue
 		}
-		if l.TriggerCode == 0 && l.TriggerTime.Before(staleBefore) {
+		if l.HandleCode == 0 && l.TriggerCode == 0 && l.TriggerTime.Before(staleBefore) {
 			l.TriggerCode = 500
 			if l.TriggerMsg == "" {
 				l.TriggerMsg = "trigger interrupted"
 			}
 			s.logs[id] = l
-			staleN++
+			stale = append(stale, l)
 		}
 	}
-	return handleN, staleN, nil
+	return timedOut, stale, nil
 }
 
-// PurgeLogs drops logs triggered before the cutoff, up to one sweep batch.
+// purgeBatch is the oldest-first delete cap for one PurgeLogs call.
+// Tests lower it to prove ordering. PostgreSQL uses the same oldest-first order.
+var purgeBatch = 5000
+
+// PurgeLogs drops the oldest logs triggered before the cutoff, up to one sweep batch.
 func (s *Store) PurgeLogs(_ context.Context, before time.Time) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	const batch = 5000
-	n := 0
-	for id, l := range s.logs {
-		if n >= batch {
-			break
-		}
-		if !l.TriggerTime.Before(before) {
-			continue
-		}
-		delete(s.logs, id)
-		delete(s.logKey, fmt.Sprintf("%d:%d", l.JobID, l.TriggerTimeMs))
-		n++
+	type cand struct {
+		id   int64
+		when time.Time
 	}
-	return n, nil
+	var old []cand
+	for id, l := range s.logs {
+		if l.TriggerTime.Before(before) {
+			old = append(old, cand{id: id, when: l.TriggerTime})
+		}
+	}
+	sort.Slice(old, func(i, j int) bool {
+		if old[i].when.Equal(old[j].when) {
+			return old[i].id < old[j].id
+		}
+		return old[i].when.Before(old[j].when)
+	})
+	limit := purgeBatch
+	if limit > len(old) {
+		limit = len(old)
+	}
+	for _, c := range old[:limit] {
+		l := s.logs[c.id]
+		delete(s.logs, c.id)
+		delete(s.logKey, fmt.Sprintf("%d:%d", l.JobID, l.TriggerTimeMs))
+	}
+	return limit, nil
 }
 
 func (s *Store) Stats(_ context.Context, since time.Time) (store.Stats, error) {

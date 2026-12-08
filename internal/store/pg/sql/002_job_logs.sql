@@ -10,4 +10,4 @@ CREATE INDEX IF NOT EXISTS job_logs_handle_open_idx
 
 CREATE INDEX IF NOT EXISTS job_logs_trigger_open_idx
     ON job_logs (trigger_time)
-    WHERE trigger_code = 0;
+    WHERE trigger_code = 0 AND handle_code = 0;

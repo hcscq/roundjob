@@ -100,9 +100,13 @@ func (c *Client) IdleBeat(ctx context.Context, addr, appName string, jobID int64
 	return c.post(ctx, addr, appName, "/idleBeat", IdleBeatParam{JobID: jobID})
 }
 
-// Run posts TriggerParam to the configured trigger path.
-func (c *Client) Run(ctx context.Context, addr, appName string, p TriggerParam) (int, string, error) {
-	return c.post(ctx, addr, appName, c.triggerPath, p)
+// Run posts TriggerParam. path overrides the client default when it is not empty.
+// An empty path uses ROUNDJOB_EXECUTOR_TRIGGER_PATH, which NewClient stored.
+func (c *Client) Run(ctx context.Context, addr, appName, path string, p TriggerParam) (int, string, error) {
+	if strings.TrimSpace(path) == "" {
+		path = c.triggerPath
+	}
+	return c.post(ctx, addr, appName, path, p)
 }
 
 // Kill asks the executor to stop a job id.

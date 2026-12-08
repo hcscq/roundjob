@@ -32,18 +32,21 @@ type userKey struct{}
 
 // Server is one stateless replica.
 type Server struct {
-	cfg        config.Config
-	log        *slog.Logger
-	repo       store.Repository
-	state      *redisstate.State
-	sched      *scheduler.Scheduler
-	k8s        *cronjob.Service
-	k8sPolicy  cronjob.Policy
-	addrPolicy job.AddressPolicy
-	metrics    *metrics.Metrics
-	authn      *auth.Authenticator
-	xxl        *xxl.Handler
-	draining   atomic.Bool
+	cfg               config.Config
+	log               *slog.Logger
+	repo              store.Repository
+	state             *redisstate.State
+	sched             *scheduler.Scheduler
+	k8s               *cronjob.Service
+	k8sPolicy         cronjob.Policy
+	addrPolicy        job.AddressPolicy
+	metrics           *metrics.Metrics
+	authn             *auth.Authenticator
+	xxl               *xxl.Handler
+	draining          atomic.Bool
+	loginIPLimit      int
+	loginAccountLimit int
+	loginWindow       time.Duration
 }
 
 // Dependencies are the process collaborators.
@@ -72,8 +75,9 @@ func New(d Dependencies) *Server {
 	return &Server{
 		cfg: d.Config, log: d.Logger, repo: d.Repo, state: d.State, sched: d.Sched,
 		k8s: d.K8s, metrics: d.Metrics, authn: d.Auth, xxl: d.XXL,
-		k8sPolicy:  cronjob.Policy{KubeconfigDir: dir, AllowInCluster: d.Config.K8sInCluster},
-		addrPolicy: addrPolicy,
+		k8sPolicy:    cronjob.Policy{KubeconfigDir: dir, AllowInCluster: d.Config.K8sInCluster},
+		addrPolicy:   addrPolicy,
+		loginIPLimit: 30, loginAccountLimit: 10, loginWindow: time.Minute,
 	}
 }
 
@@ -115,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.require(""))
 			r.Get("/me", s.me)
+			r.Post("/me/password", s.changePassword)
 			r.Get("/system", s.system)
 			r.Get("/stats", s.stats)
 			r.Get("/cron/next", s.cronNext)
@@ -139,6 +144,11 @@ func (s *Server) Handler() http.Handler {
 			r.With(s.require("job:read")).Get("/logs/{id}", s.getLog)
 			r.With(s.require("job:read")).Get("/logs/{id}/executor-log", s.executorLog)
 			r.With(s.require("job:trigger")).Post("/logs/{id}/kill", s.killLog)
+
+			r.With(s.require("user:admin")).Get("/users", s.listUsers)
+			r.With(s.require("user:admin")).Post("/users", s.createUser)
+			r.With(s.require("user:admin")).Put("/users/{id}", s.updateUser)
+			r.With(s.require("user:admin")).Delete("/users/{id}", s.deleteUser)
 		})
 	})
 

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/roundjob/roundjob/internal/job"
 )
 
 // Keys follow the RoundJob contract. Do not rename them without a migration note.
@@ -66,25 +68,51 @@ func (s *State) Register(ctx context.Context, app, addr string, ttl time.Duratio
 	if ttl <= 0 {
 		ttl = s.ttl
 	}
+	canon, alias := canonicalAddress(addr)
+	if canon == "" {
+		return fmt.Errorf("empty address")
+	}
 	now := time.Now()
 	_, err := s.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.Set(ctx, InstKey(app, addr), strconv.FormatInt(now.Unix(), 10), ttl)
-		p.SAdd(ctx, AppKey(app), addr)
-		p.ZAdd(ctx, ExpiryKey(), redis.Z{Score: float64(now.Add(ttl).Unix()), Member: expiryMember(app, addr)})
+		p.Set(ctx, InstKey(app, canon), strconv.FormatInt(now.Unix(), 10), ttl)
+		p.SAdd(ctx, AppKey(app), canon)
+		p.ZAdd(ctx, ExpiryKey(), redis.Z{Score: float64(now.Add(ttl).Unix()), Member: expiryMember(app, canon)})
+		if alias != canon {
+			p.Del(ctx, InstKey(app, alias))
+			p.SRem(ctx, AppKey(app), alias)
+			p.ZRem(ctx, ExpiryKey(), expiryMember(app, alias))
+		}
 		return nil
 	})
 	return err
 }
 
-// Deregister drops an instance immediately.
+// Deregister drops an instance immediately. The slashed and unslashed forms
+// are the same executor, so both keys are removed.
 func (s *State) Deregister(ctx context.Context, app, addr string) error {
+	canon, alias := canonicalAddress(addr)
 	_, err := s.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.Del(ctx, InstKey(app, addr))
-		p.SRem(ctx, AppKey(app), addr)
-		p.ZRem(ctx, ExpiryKey(), expiryMember(app, addr))
+		for _, key := range []string{canon, alias} {
+			if key == "" {
+				continue
+			}
+			p.Del(ctx, InstKey(app, key))
+			p.SRem(ctx, AppKey(app), key)
+			p.ZRem(ctx, ExpiryKey(), expiryMember(app, key))
+		}
 		return nil
 	})
 	return err
+}
+
+// canonicalAddress strips a trailing slash. alias is the other spelling so a
+// heartbeat can collapse a key that was stored before normalization.
+func canonicalAddress(addr string) (canon, alias string) {
+	canon = job.NormalizeAddress(addr)
+	if canon == "" {
+		return "", ""
+	}
+	return canon, canon + "/"
 }
 
 // List returns live instances sorted by address.
@@ -117,6 +145,7 @@ func (s *State) List(ctx context.Context, app string) ([]Instance, error) {
 		return nil, err
 	}
 	out := make([]Instance, 0, len(members))
+	seen := map[string]int{}
 	var stale []string
 	for _, c := range cmds {
 		ttl, err := c.ttl.Result()
@@ -137,9 +166,22 @@ func (s *State) List(ctx context.Context, app string) ([]Instance, error) {
 			return nil, err
 		}
 		unix, _ := strconv.ParseInt(raw, 10, 64)
+		canon, _ := canonicalAddress(c.addr)
+		if canon == "" {
+			canon = c.addr
+		}
+		ttlSeconds := int64(ttl.Round(time.Second) / time.Second)
+		if i, ok := seen[canon]; ok {
+			if ttlSeconds > out[i].TTLSeconds {
+				out[i].TTLSeconds = ttlSeconds
+				out[i].LastUnix = unix
+			}
+			continue
+		}
+		seen[canon] = len(out)
 		out = append(out, Instance{
-			Address:    c.addr,
-			TTLSeconds: int64(ttl.Round(time.Second) / time.Second),
+			Address:    canon,
+			TTLSeconds: ttlSeconds,
 			LastUnix:   unix,
 		})
 	}
@@ -218,6 +260,29 @@ func (s *State) TryLock(ctx context.Context, jobID, fireTimeMs int64, ttl time.D
 // Incr atomically increments a route cursor. The first call returns 1.
 func (s *State) Incr(ctx context.Context, key string) (int64, error) {
 	return s.rdb.Incr(ctx, key).Result()
+}
+
+// Allow is a fixed window counter shared by every replica.
+// The first hit in the window sets the expiry. A later hit refreshes it when
+// the key has no TTL, so a crash between INCR and EXPIRE cannot lock the key forever.
+func (s *State) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
+	if limit <= 0 || window <= 0 {
+		return true, nil
+	}
+	n, err := s.rdb.Incr(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	ttl, err := s.rdb.PTTL(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	if n == 1 || ttl < 0 {
+		if err := s.rdb.PExpire(ctx, key, window).Err(); err != nil {
+			return false, err
+		}
+	}
+	return n <= int64(limit), nil
 }
 
 // Client exposes the underlying client for tests that need FastForward via miniredis.

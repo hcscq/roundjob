@@ -73,6 +73,7 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 		s.mapStore(w, err)
 		return
 	}
+	s.audit(r, "cluster.create", out.Name)
 	writeJSON(w, http.StatusCreated, toClusterView(out))
 }
 
@@ -105,6 +106,7 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 	if s.k8s != nil {
 		s.k8s.ForgetClient(out.ID)
 	}
+	s.audit(r, "cluster.update", out.Name)
 	writeJSON(w, http.StatusOK, toClusterView(out))
 }
 
@@ -124,6 +126,7 @@ func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
 	if s.k8s != nil {
 		s.k8s.ForgetClient(cur.ID)
 	}
+	s.audit(r, "cluster.delete", cur.Name)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -228,11 +231,13 @@ func (s *Server) updateCronJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid json")
 		return
 	}
-	view, err := s.k8s.Update(r.Context(), chi.URLParam(r, "cluster"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), upd)
+	cluster, namespace, name := chi.URLParam(r, "cluster"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	view, err := s.k8s.Update(r.Context(), cluster, namespace, name, upd)
 	if err != nil {
 		s.mapK8s(w, err)
 		return
 	}
+	s.audit(r, "cronjob.update", cluster+"/"+namespace+"/"+name)
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -254,6 +259,11 @@ func (s *Server) suspendCronJob(suspend bool) http.HandlerFunc {
 			s.mapK8s(w, err)
 			return
 		}
+		action := "cronjob.resume"
+		if suspend {
+			action = "cronjob.pause"
+		}
+		s.audit(r, action, chi.URLParam(r, "cluster")+"/"+chi.URLParam(r, "namespace")+"/"+chi.URLParam(r, "name"))
 		writeJSON(w, http.StatusOK, view)
 	}
 }
@@ -281,11 +291,13 @@ func (s *Server) triggerCronJob(w http.ResponseWriter, r *http.Request) {
 	if !s.k8sReady(w) {
 		return
 	}
-	name, err := s.k8s.Trigger(r.Context(), chi.URLParam(r, "cluster"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	cluster, namespace, cronName := chi.URLParam(r, "cluster"), chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+	name, err := s.k8s.Trigger(r.Context(), cluster, namespace, cronName)
 	if err != nil {
 		s.mapK8s(w, err)
 		return
 	}
+	s.audit(r, "cronjob.trigger", cluster+"/"+namespace+"/"+cronName)
 	writeJSON(w, http.StatusCreated, map[string]string{"jobName": name})
 }
 
