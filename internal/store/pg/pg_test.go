@@ -110,16 +110,25 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	if !strings.Contains(handleIdx, "handle_code = 0") || !strings.Contains(triggerIdx, "trigger_code = 0") {
 		t.Fatalf("indexes %s %s", handleIdx, triggerIdx)
 	}
-	old := time.Now().Add(-48 * time.Hour)
+	recent := time.Now()
+	old := recent.Add(-48 * time.Hour)
 	if _, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, AppName: name, TriggerTime: old, TriggerTimeMs: old.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.PurgeLogs(ctx, time.Now().Add(-24*time.Hour))
-	if err != nil || n != 1 {
+	keptRecent, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, AppName: name, TriggerTime: recent, TriggerTimeMs: recent.UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fixture row is from 2023, so retention removes it and the 48h row.
+	n, err := s.PurgeLogs(ctx, recent.Add(-24*time.Hour))
+	if err != nil || n != 2 {
 		t.Fatalf("purge %d %v", n, err)
 	}
-	if _, err := s.GetLog(ctx, logRow.ID); err != nil {
+	if _, err := s.GetLog(ctx, keptRecent.ID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.GetLog(ctx, logRow.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("fixture log older than retention was kept: %v", err)
 	}
 }
 
