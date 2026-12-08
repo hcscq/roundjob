@@ -2,6 +2,8 @@
 
 全部通过环境变量。同一集群的副本必须共用数据库、Redis、访问令牌和会话密钥，时区也要相同。
 
+已经写上、但无法解析的整数、布尔或时长不会悄悄退回默认值。`Validate` 在开发和生产环境都会因此拒绝启动，错误里带上变量名和原始值。空值仍然使用默认。`ROUNDJOB_LOG_LEVEL` 只能是 `debug`、`info`、`warn` 或 `error`。
+
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `ROUNDJOB_ENV` | `development` | `production` 时拒绝空访问令牌、空会话密钥，以及默认管理员口令 |
@@ -25,7 +27,7 @@
 | `ROUNDJOB_EXECUTOR_HTTP_TIMEOUT` | `3s` | 调用执行器的 HTTP 超时 |
 | `ROUNDJOB_TIMEZONE` | `Local` | Quartz 表达式按这个时区解释，例如 `Asia/Shanghai` 或 `UTC` |
 | `ROUNDJOB_LOG_LEVEL` | `info` | `debug` `info` `warn` `error` |
-| `ROUNDJOB_K8S_ENABLED` | `true` | `false` 时 `/k8s/*` 返回 503 |
+| `ROUNDJOB_K8S_ENABLED` | `true` | `false` 时 `/k8s/*` 返回 503，包括 `/k8s/clusters` |
 | `ROUNDJOB_K8S_KUBECONFIG` | 空 | 绝对路径。只在名为 `ROUNDJOB_K8S_DEFAULT_CLUSTER` 的行还不存在时写入。重启不会覆盖控制台改过的行 |
 | `ROUNDJOB_K8S_KUBECONFIG_DIR` | kubeconfig 所在目录 | kubeconfig 文件必须落在这个目录里（`Clean` 之后的路径前缀，拒绝 `..` 和 `/dir-evil`）。API 与进程加载都会检查，符号链接的目标也必须仍在目录内 |
 | `ROUNDJOB_K8S_IN_CLUSTER` | `false` | 为 `true` 时才允许使用 Pod 的 ServiceAccount。控制台不能在进程未开启时把某条连接改成 in-cluster |

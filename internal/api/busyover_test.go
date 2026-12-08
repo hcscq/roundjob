@@ -73,6 +73,15 @@ func TestAPIBusyoverPrefersIdleExecutor(t *testing.T) {
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].addr < nodes[j].addr })
 
 	token := login(t, admin.URL, "admin", "s3cret-pass")
+	for _, path := range []string{"/k8s/clusters", "/k8s/clusters/dev", "/k8s/cronjobs"} {
+		status, raw := do(t, http.MethodGet, admin.URL+path, token, nil)
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(raw), "disabled") {
+			t.Fatalf("%s status %d body %s", path, status, raw)
+		}
+	}
+	if status, raw := do(t, http.MethodPost, admin.URL+"/k8s/clusters", token, map[string]any{"name": "dev"}); status != http.StatusServiceUnavailable {
+		t.Fatalf("create cluster %d %s", status, raw)
+	}
 	status, raw := do(t, http.MethodPost, admin.URL+"/api/apps", token, map[string]any{
 		"appName": "billing", "title": "Billing", "addressType": 0,
 	})

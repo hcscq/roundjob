@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -121,6 +122,11 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.Callback.OnCallback(r.Context(), items); err != nil {
+		if errors.Is(err, ErrTerminalCallback) {
+			// The row was not overwritten. Acknowledge so the executor does not retry forever.
+			WriteReturn(w, CodeSuccess, "log already finished", nil)
+			return
+		}
 		WriteReturn(w, CodeFail, err.Error(), nil)
 		return
 	}

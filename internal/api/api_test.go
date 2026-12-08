@@ -210,6 +210,17 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 	if !strings.Contains(text, "执行器任务") || !strings.Contains(text, "集群 CronJob") {
 		t.Fatal("console is missing the two top-level menus")
 	}
+	if strings.Contains(text, `t("resume")}</span>`) || !strings.Contains(text, `t("activeState")`) {
+		t.Fatal("cronjob running state uses the resume verb")
+	}
+	toastAt := strings.Index(text, "function toast")
+	toastEnd := strings.Index(text[toastAt:], "\nasync function api")
+	if toastAt < 0 || toastEnd < 0 || strings.Contains(text[toastAt:toastAt+toastEnd], "render()") {
+		t.Fatal("toast rebuilds the page")
+	}
+	if !strings.Contains(text, `data-pages`) || !strings.Contains(text, "page >= pages") {
+		t.Fatal("pager can walk past the last page")
+	}
 	spec, err := http.Get(admin.URL + "/openapi.json")
 	if err != nil {
 		t.Fatal(err)

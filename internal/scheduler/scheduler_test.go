@@ -1,9 +1,11 @@
 package scheduler
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -561,5 +563,106 @@ func TestSweepDeletesLogsOlderThanRetention(t *testing.T) {
 	}
 	if total != 1 || len(logs) != 1 || logs[0].TriggerTimeMs != recent.UnixMilli() {
 		t.Fatalf("logs %+v total %d", logs, total)
+	}
+}
+
+func TestFailoverRetryDoesNotRehitFailedNode(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteFailover, "0 0 0 * * ?")
+	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/"} {
+		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ex.runFail["http://10.0.0.1:9999/"] = true
+	j := jobs[0]
+	j.FailRetryCount = 1
+	res, err := sched.Fire(ctx, j, time.Now(), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Log.ExecutorAddress != "http://10.0.0.2:9999/" || res.Log.TriggerCode != xxl.CodeSuccess {
+		t.Fatalf("%+v", res.Log)
+	}
+	if strings.Join(ex.beats, ",") != "http://10.0.0.1:9999/,http://10.0.0.2:9999/" {
+		t.Fatalf("beats %v", ex.beats)
+	}
+}
+
+func TestBusyoverRetryDoesNotRehitFailedRun(t *testing.T) {
+	sched, repo, ex, st := harness(t, nil)
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteBusyover, "0 0 0 * * ?")
+	for _, addr := range []string{"http://10.0.0.1:9999/", "http://10.0.0.2:9999/"} {
+		if err := st.Register(ctx, "billing", addr, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ex.runFail["http://10.0.0.1:9999/"] = true
+	j := jobs[0]
+	j.FailRetryCount = 1
+	res, err := sched.Fire(ctx, j, time.Now(), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Log.ExecutorAddress != "http://10.0.0.2:9999/" || res.Log.TriggerCode != xxl.CodeSuccess {
+		t.Fatalf("%+v", res.Log)
+	}
+	if strings.Join(ex.idles, ",") != "http://10.0.0.1:9999/,http://10.0.0.2:9999/" {
+		t.Fatalf("idle probes %v", ex.idles)
+	}
+}
+
+func TestCallbackRefusesTerminalHandle(t *testing.T) {
+	sched, repo, _, st := harness(t, nil)
+	ctx := context.Background()
+	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.2:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	jobs, _ := repo.ListEnabledJobs(ctx)
+	res, err := sched.Trigger(ctx, jobs[0].ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sched.OnCallback(ctx, []xxl.HandleCallback{{
+		LogID: res.Log.ID, HandleCode: 200, HandleMsg: "done",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	err = sched.OnCallback(ctx, []xxl.HandleCallback{{
+		LogID: res.Log.ID, HandleCode: 500, HandleMsg: "late",
+	}})
+	if !errors.Is(err, xxl.ErrTerminalCallback) {
+		t.Fatalf("callback err %v", err)
+	}
+	got, err := repo.GetLog(ctx, res.Log.ID)
+	if err != nil || got.HandleCode != 200 || got.HandleMsg != "done" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+type denyLock struct{}
+
+func (denyLock) TryLock(context.Context, int64, int64, time.Duration) (bool, error) {
+	return false, nil
+}
+
+func TestLogLineDoesNotRepeatInstance(t *testing.T) {
+	sched, repo, _, st := harness(t, denyLock{})
+	ctx := context.Background()
+	jobs := seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	sched.log = slog.New(slog.NewJSONHandler(&buf, nil)).With("instance", "sched-1")
+	if _, err := sched.Fire(ctx, jobs[0], time.Now(), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	line := buf.String()
+	if strings.Count(line, `"instance"`) != 1 {
+		t.Fatalf("instance keys: %s", line)
 	}
 }

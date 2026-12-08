@@ -43,6 +43,29 @@ func (c *captureCB) OnCallback(ctx context.Context, items []HandleCallback) erro
 	return nil
 }
 
+type terminalCB struct{}
+
+func (terminalCB) OnCallback(context.Context, []HandleCallback) error {
+	return ErrTerminalCallback
+}
+
+func TestTerminalCallbackIsAcknowledged(t *testing.T) {
+	h := &Handler{Token: "sekret", Callback: terminalCB{}}
+	r := chi.NewRouter()
+	r.Route("/xxl-job-admin", func(r chi.Router) {
+		r.Use(h.CheckToken)
+		h.Mount(r)
+	})
+	body := []byte(`[{"logId":9,"logDateTim":1,"handleCode":500,"handleMsg":"late"}]`)
+	req := httptest.NewRequest(http.MethodPost, "/xxl-job-admin/api/callback", bytes.NewReader(body))
+	req.Header.Set(HeaderAccessToken, "sekret")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if !bytes.Contains(rec.Body.Bytes(), []byte(`"code":200`)) || !bytes.Contains(rec.Body.Bytes(), []byte(`log already finished`)) {
+		t.Fatalf("terminal callback: %s", rec.Body.String())
+	}
+}
+
 func TestRegistryAndToken(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})

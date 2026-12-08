@@ -30,6 +30,9 @@ type clusterBody struct {
 }
 
 func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
 	items, err := s.repo.ListClusters(r.Context())
 	if err != nil {
 		s.mapStore(w, err)
@@ -43,6 +46,9 @@ func (s *Server) listClusters(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
 	c, err := s.repo.GetClusterByName(r.Context(), chi.URLParam(r, "name"))
 	if err != nil {
 		s.mapStore(w, err)
@@ -52,6 +58,9 @@ func (s *Server) getCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
 	c, ok := s.readCluster(w, r, "")
 	if !ok {
 		return
@@ -68,6 +77,9 @@ func (s *Server) createCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
 	c, ok := s.readCluster(w, r, chi.URLParam(r, "name"))
 	if !ok {
 		return
@@ -97,6 +109,9 @@ func (s *Server) updateCluster(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteCluster(w http.ResponseWriter, r *http.Request) {
+	if !s.k8sReady(w) {
+		return
+	}
 	cur, err := s.repo.GetClusterByName(r.Context(), chi.URLParam(r, "name"))
 	if err != nil {
 		s.mapStore(w, err)

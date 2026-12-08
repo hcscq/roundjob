@@ -101,6 +101,35 @@ func TestExecutorAndKubeconfigDefaults(t *testing.T) {
 	}
 }
 
+func TestInvalidEnvDoesNotSilentlyFallBack(t *testing.T) {
+	t.Setenv("ROUNDJOB_REGISTRY_TTL", "soon")
+	t.Setenv("ROUNDJOB_REDIS_DB", "nope")
+	t.Setenv("ROUNDJOB_K8S_ENABLED", "maybe")
+	t.Setenv("ROUNDJOB_LOG_LEVEL", "loud")
+	c := Load()
+	c.DatabaseURL = "postgres://localhost/roundjob"
+	c.RedisAddr = "127.0.0.1:6379"
+	err := c.Validate()
+	if err == nil {
+		t.Fatal("expected invalid environment to fail")
+	}
+	msg := err.Error()
+	for _, part := range []string{"ROUNDJOB_REGISTRY_TTL", "ROUNDJOB_REDIS_DB", "ROUNDJOB_K8S_ENABLED"} {
+		if !strings.Contains(msg, part) {
+			t.Fatalf("missing %s in %s", part, msg)
+		}
+	}
+	t.Setenv("ROUNDJOB_REGISTRY_TTL", "")
+	t.Setenv("ROUNDJOB_REDIS_DB", "")
+	t.Setenv("ROUNDJOB_K8S_ENABLED", "")
+	c = Load()
+	c.DatabaseURL = "postgres://localhost/roundjob"
+	c.RedisAddr = "127.0.0.1:6379"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "ROUNDJOB_LOG_LEVEL") {
+		t.Fatalf("log level: %v", err)
+	}
+}
+
 func TestPrefixNormalization(t *testing.T) {
 	t.Setenv("ROUNDJOB_XXL_PREFIX", "xxl-job-admin/")
 	t.Setenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "run")

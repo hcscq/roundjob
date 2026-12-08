@@ -82,6 +82,7 @@ const I18N = {
     k8sLocalZone: "本进程本地时区",
     suspend: "暂停",
     resume: "恢复",
+    activeState: "运行中",
     concurrency: "并发策略",
     k8sNote: "这里只管理已经存在的 Kubernetes CronJob，不创建也不删除 CronJob 对象。触发会按模板创建一个 Job。真正的 cron 计算仍由 kube-controller 完成，不会并入执行器任务。",
     emptyCron: "选择集群后加载 CronJob。若列表为空，确认白名单和 kubeconfig 路径。",
@@ -182,6 +183,7 @@ const I18N = {
     k8sLocalZone: "process local zone",
     suspend: "Suspend",
     resume: "Resume",
+    activeState: "Running",
     concurrency: "Concurrency",
     k8sNote: "This page manages Kubernetes CronJobs that already exist. It does not create or delete CronJob objects. Trigger creates a Job from the template. kube-controller still owns the cron math.",
     emptyCron: "Choose a cluster to load CronJobs. An empty list usually means the allow-list or kubeconfig path.",
@@ -232,9 +234,14 @@ function esc(s) {
 
 function toast(msg) {
   state.toast = msg;
-  const el = document.getElementById("toast");
-  if (el) el.textContent = msg;
-  else render();
+  let el = document.getElementById("toast");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "toast";
+    el.className = "toast";
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => {
     state.toast = "";
@@ -311,7 +318,6 @@ function layout(title, hint, body) {
         ${body}
       </main>
     </div>
-    ${state.toast ? `<div class="toast" id="toast">${esc(state.toast)}</div>` : ""}
     ${state.modal ? modalHTML(state.modal) : ""}`;
 }
 
@@ -422,6 +428,11 @@ async function renderJobs() {
   state.cache.apps = apps;
   const q = state.jobApp ? "&app=" + encodeURIComponent(state.jobApp) : "";
   const data = await api(`/api/jobs?page=${state.jobPage}&pageSize=20${q}`);
+  const jobPages = pageCount(data.pageSize, data.total);
+  if (state.jobPage > jobPages) {
+    state.jobPage = jobPages;
+    return renderJobs();
+  }
   const rows = (data.items || []).map((j) => `<tr>
     <td>${j.id}</td>
     <td>${esc(j.jobDesc)}<div class="mono">${esc(j.executorHandler)}</div></td>
@@ -469,6 +480,11 @@ function logTable(items) {
 async function renderLogs() {
   const q = state.logApp ? "&app=" + encodeURIComponent(state.logApp) : "";
   const data = await api(`/api/logs?page=${state.logPage}&pageSize=20${q}`);
+  const logPages = pageCount(data.pageSize, data.total);
+  if (state.logPage > logPages) {
+    state.logPage = logPages;
+    return renderLogs();
+  }
   let detail = "";
   if (state.detail) {
     detail = `<div class="panel" style="margin-top:12px;padding:12px">
@@ -539,7 +555,7 @@ async function renderCronJobs() {
     <td>${esc(c.namespace)}</td>
     <td class="mono">${esc(c.name)}</td>
     <td class="mono">${esc(c.schedule)}</td>
-    <td>${c.suspend ? `<span class="pill warn">${esc(t("suspend"))}</span>` : `<span class="pill good">${esc(t("resume"))}</span>`}</td>
+    <td>${c.suspend ? `<span class="pill warn">${esc(t("suspend"))}</span>` : `<span class="pill good">${esc(t("activeState"))}</span>`}</td>
     <td>${esc(c.active)}</td>
     <td class="mono">${esc(c.lastScheduleTime || "")}</td>
     <td class="actions">
@@ -562,11 +578,17 @@ async function renderCronJobs() {
   `);
 }
 
+function pageCount(size, total) {
+  return Math.max(1, Math.ceil((total || 0) / (size || 20)));
+}
+
 function pager(page, size, total, kind) {
-  const pages = Math.max(1, Math.ceil((total || 0) / (size || 20)));
-  return `<div class="pager"><button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="-1">${esc(t("prev"))}</button>
+  const pages = pageCount(size, total);
+  const prevDis = page <= 1 ? "disabled" : "";
+  const nextDis = page >= pages ? "disabled" : "";
+  return `<div class="pager"><button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="-1" data-pages="${pages}" ${prevDis}>${esc(t("prev"))}</button>
     <span>${page} / ${pages}</span>
-    <button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="1">${esc(t("next"))}</button></div>`;
+    <button class="btn ghost small" data-action="page" data-kind="${kind}" data-dir="1" data-pages="${pages}" ${nextDis}>${esc(t("next"))}</button></div>`;
 }
 
 function appForm(a) {
@@ -738,9 +760,11 @@ document.getElementById("app").addEventListener("click", async (ev) => {
       return;
     }
     if (action === "page") {
+      if (btn.disabled) return;
       const dir = Number(btn.dataset.dir);
-      if (btn.dataset.kind === "job") state.jobPage = Math.max(1, state.jobPage + dir);
-      else state.logPage = Math.max(1, state.logPage + dir);
+      const pages = Number(btn.dataset.pages) || 1;
+      if (btn.dataset.kind === "job") state.jobPage = Math.min(pages, Math.max(1, state.jobPage + dir));
+      else state.logPage = Math.min(pages, Math.max(1, state.logPage + dir));
       return render();
     }
     if (action === "new-cluster") { state.modal = { title: t("newCluster"), body: clusterForm(null) }; return render(); }
