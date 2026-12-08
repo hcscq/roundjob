@@ -272,7 +272,6 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 			"status", ww.Status(),
 			"bytes", ww.BytesWritten(),
 			"ms", time.Since(start).Milliseconds(),
-			"instance", s.cfg.InstanceID,
 		)
 	})
 }

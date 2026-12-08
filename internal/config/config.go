@@ -55,40 +55,46 @@ type Config struct {
 	// Production defaults this to false. An allowlist entry can still name loopback explicitly.
 	ExecutorAllowLoopback bool
 	InstanceID            string
+	// invalidEnv is set when a present ROUNDJOB_* value cannot be parsed.
+	// Empty values still use defaults. Validate fails closed on these.
+	invalidEnv []string
 }
 
 // Load reads ROUNDJOB_* variables. Missing optional values receive development defaults.
+// A value that is present but cannot be parsed is recorded and Validate rejects it
+// in every environment, including development. It does not silently fall back.
 func Load() Config {
 	host, _ := os.Hostname()
 	if host == "" {
 		host = "roundjob"
 	}
+	var problems []string
 	c := Config{
 		Env:                      getenv("ROUNDJOB_ENV", "development"),
 		HTTPAddr:                 getenv("ROUNDJOB_HTTP_ADDR", ":8080"),
 		DatabaseURL:              os.Getenv("ROUNDJOB_DATABASE_URL"),
 		RedisAddr:                os.Getenv("ROUNDJOB_REDIS_ADDR"),
 		RedisPassword:            os.Getenv("ROUNDJOB_REDIS_PASSWORD"),
-		RedisDB:                  getenvInt("ROUNDJOB_REDIS_DB", 0),
+		RedisDB:                  getenvInt("ROUNDJOB_REDIS_DB", 0, &problems),
 		AccessToken:              os.Getenv("ROUNDJOB_ACCESS_TOKEN"),
-		AllowEmptyAccessToken:    getenvBool("ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN", false),
+		AllowEmptyAccessToken:    getenvBool("ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN", false, &problems),
 		AdminUser:                getenv("ROUNDJOB_ADMIN_USER", "admin"),
 		AdminPassword:            os.Getenv("ROUNDJOB_ADMIN_PASSWORD"),
 		SessionSecret:            os.Getenv("ROUNDJOB_SESSION_SECRET"),
-		SessionTTL:               getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour),
-		RegistryTTL:              getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second),
-		TriggerLockTTL:           getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second),
-		ShutdownDrain:            getenvDuration("ROUNDJOB_SHUTDOWN_DRAIN", 30*time.Second),
-		LogRetention:             getenvDuration("ROUNDJOB_LOG_RETENTION", 30*24*time.Hour),
+		SessionTTL:               getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour, &problems),
+		RegistryTTL:              getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second, &problems),
+		TriggerLockTTL:           getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second, &problems),
+		ShutdownDrain:            getenvDuration("ROUNDJOB_SHUTDOWN_DRAIN", 30*time.Second, &problems),
+		LogRetention:             getenvDuration("ROUNDJOB_LOG_RETENTION", 30*24*time.Hour, &problems),
 		XXLPrefix:                getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
 		TriggerPath:              getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
-		ExecutorHTTPTimeout:      getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second),
+		ExecutorHTTPTimeout:      getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second, &problems),
 		Timezone:                 getenv("ROUNDJOB_TIMEZONE", "Local"),
 		LogLevel:                 getenv("ROUNDJOB_LOG_LEVEL", "info"),
-		K8sEnabled:               getenvBool("ROUNDJOB_K8S_ENABLED", true),
+		K8sEnabled:               getenvBool("ROUNDJOB_K8S_ENABLED", true, &problems),
 		K8sKubeconfig:            os.Getenv("ROUNDJOB_K8S_KUBECONFIG"),
 		K8sKubeconfigDir:         os.Getenv("ROUNDJOB_K8S_KUBECONFIG_DIR"),
-		K8sInCluster:             getenvBool("ROUNDJOB_K8S_IN_CLUSTER", false),
+		K8sInCluster:             getenvBool("ROUNDJOB_K8S_IN_CLUSTER", false, &problems),
 		K8sDefaultCluster:        getenv("ROUNDJOB_K8S_DEFAULT_CLUSTER", "default"),
 		K8sNamespaceAllowlist:    os.Getenv("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST"),
 		ExecutorAddressAllowlist: os.Getenv("ROUNDJOB_EXECUTOR_ADDRESS_ALLOWLIST"),
@@ -97,7 +103,8 @@ func Load() Config {
 	c.XXLPrefix = normalizePrefix(c.XXLPrefix)
 	c.TriggerPath = normalizePath(c.TriggerPath)
 	c.Env = strings.ToLower(strings.TrimSpace(c.Env))
-	c.ExecutorAllowLoopback = c.loadAllowLoopback()
+	c.ExecutorAllowLoopback = c.loadAllowLoopback(&problems)
+	c.invalidEnv = problems
 	return c
 }
 
@@ -109,6 +116,14 @@ func (c Config) IsProduction() bool {
 // Validate rejects a production process that would speak the executor
 // protocol without an access token, or that would mint unauthenticated sessions.
 func (c Config) Validate() error {
+	if len(c.invalidEnv) > 0 {
+		return fmt.Errorf("invalid environment: %s", strings.Join(c.invalidEnv, "; "))
+	}
+	switch strings.ToLower(strings.TrimSpace(c.LogLevel)) {
+	case "", "debug", "info", "warn", "warning", "error":
+	default:
+		return fmt.Errorf("ROUNDJOB_LOG_LEVEL %q must be debug, info, warn, or error", c.LogLevel)
+	}
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("ROUNDJOB_DATABASE_URL is required")
 	}
@@ -191,12 +206,12 @@ func (c Config) KubeconfigDirectory() (string, error) {
 	return dir, nil
 }
 
-func (c Config) loadAllowLoopback() bool {
+func (c Config) loadAllowLoopback(problems *[]string) bool {
 	v := strings.TrimSpace(os.Getenv("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK"))
 	if v == "" {
 		return !c.IsProduction()
 	}
-	return getenvBool("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", false)
+	return getenvBool("ROUNDJOB_EXECUTOR_ALLOW_LOOPBACK", false, problems)
 }
 
 // EffectiveSessionSecret returns the configured secret, or a logged development
@@ -259,19 +274,20 @@ func getenv(key, fallback string) string {
 	return v
 }
 
-func getenvInt(key string, fallback int) int {
+func getenvInt(key string, fallback int, problems *[]string) int {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return fallback
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
+		*problems = append(*problems, fmt.Sprintf("%s=%q is not an integer", key, v))
 		return fallback
 	}
 	return n
 }
 
-func getenvBool(key string, fallback bool) bool {
+func getenvBool(key string, fallback bool, problems *[]string) bool {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return fallback
@@ -282,17 +298,19 @@ func getenvBool(key string, fallback bool) bool {
 	case "0", "f", "false", "n", "no", "off":
 		return false
 	default:
+		*problems = append(*problems, fmt.Sprintf("%s=%q is not a boolean", key, v))
 		return fallback
 	}
 }
 
-func getenvDuration(key string, fallback time.Duration) time.Duration {
+func getenvDuration(key string, fallback time.Duration, problems *[]string) time.Duration {
 	v := strings.TrimSpace(os.Getenv(key))
 	if v == "" {
 		return fallback
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil {
+		*problems = append(*problems, fmt.Sprintf("%s=%q is not a duration", key, v))
 		return fallback
 	}
 	return d

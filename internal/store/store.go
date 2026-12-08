@@ -16,6 +16,9 @@ var (
 	// ErrInvalidReference is a child row whose parent does not exist.
 	// Deleting a parent that still has children is ErrInUse, not this error.
 	ErrInvalidReference = errors.New("invalid reference")
+	// ErrTerminal is a job log whose handle result is already final.
+	// A later callback must not overwrite it.
+	ErrTerminal = errors.New("terminal state")
 )
 
 // User is an operator account. PasswordHash is never serialized to the console.

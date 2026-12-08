@@ -374,14 +374,25 @@ func (s *Store) UpdateTriggerResult(ctx context.Context, id int64, address strin
 }
 
 func (s *Store) UpdateHandleResult(ctx context.Context, id int64, code int, msg string, when time.Time) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE job_logs SET handle_code=$2, handle_msg=$3, handle_time=$4 WHERE id=$1`, id, code, msg, when)
+	tag, err := s.pool.Exec(ctx, `UPDATE job_logs SET handle_code=$2, handle_msg=$3, handle_time=$4 WHERE id=$1 AND handle_code=0`, id, code, msg, when)
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	var current int
+	err = s.pool.QueryRow(ctx, `SELECT handle_code FROM job_logs WHERE id=$1`, id).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return store.ErrNotFound
 	}
-	return nil
+	if err != nil {
+		return err
+	}
+	if current != 0 {
+		return store.ErrTerminal
+	}
+	return fmt.Errorf("handle result for log %d was not stored", id)
 }
 
 func (s *Store) GetLog(ctx context.Context, id int64) (store.JobLog, error) {

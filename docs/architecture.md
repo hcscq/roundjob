@@ -39,7 +39,7 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 
 控制台任务表单的路由下拉，或 API 字段 `routeStrategy`（大小写不敏感，存成 `BUSYOVER`）都可以选用。
 
-都不空闲时本次触发失败，**不会**改派到一台正忙的执行器。至少一台返回了非 200 时，日志里的错误是 `no idle executor (busyover)`，指标记为 `failure`。每一台都在拿到业务码之前失败时，错误是 `no live executor (busyover)`，指标记为 `no_executor`。`failRetryCount` 会把整轮探测再做一遍，成功后才 `POST` 触发路径。
+都不空闲时本次触发失败，**不会**改派到一台正忙的执行器。至少一台返回了非 200 时，日志里的错误是 `no idle executor (busyover)`，指标记为 `failure`。每一台都在拿到业务码之前失败时，错误是 `no live executor (busyover)`，指标记为 `no_executor`。`failRetryCount` 会再探一次还没失败过的地址。心跳失败、空闲检查传输失败，或触发 POST 没有成功的地址，同一次调度日志里的后续尝试不会再打。仅回答「正忙」的地址还可以再探，因为它可能已经空闲。成功后才 `POST` 触发路径。
 
 `idleBeat` 只回答「这个 jobId 在这台执行器上是否空闲」。两个 `BUSYOVER` 任务可以同时选中排序后的第一台空闲实例。它不是 CPU、队列长度，也不是跨任务负载均衡。
 
@@ -50,7 +50,9 @@ RoundJob 的每个副本都是同一个无状态进程，同时承担四件事�
 - 官方 core 联测只有一台执行器，用来核对「空闲则触发、忙则失败且不再调用触发路径」。多地址时跳过忙实例由 stub 测试覆盖。
 - 不做分片广播、一致性哈希、LFU、LRU，也不按权重或实例负载路由。
 
-`failRetryCount` 是同一次调度日志里的额外 HTTP 尝试。轮询策略每次重试都会再次 `INCR`。`FAILOVER` 和 `BUSYOVER` 每次重试都会重新探测，不移动轮询游标。阻塞策略原样放进触发请求，由执行器自己处理；只有选中地址之后才会发出触发。
+`failRetryCount` 是同一次调度日志里的额外 HTTP 尝试。轮询策略每次重试都会再次 `INCR`，但会跳过这次已经触发失败的地址。`FAILOVER` 和 `BUSYOVER` 不移动轮询游标，后续尝试也不再联系已经失败的节点。阻塞策略原样放进触发请求，由执行器自己处理；只有选中地址之后才会发出触发。
+
+执行器回调如果发现 `handle_code` 已经不是 0，不会覆盖那一行。HTTP 仍返回 code 200 和 `log already finished`，避免执行器无限重试。调度日志和 HTTP 访问日志的 `instance` 只出现一次：进程 logger 上已经带了这个字段。
 
 ## Kubernetes
 

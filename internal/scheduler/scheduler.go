@@ -175,7 +175,7 @@ func (s *Scheduler) runTask(task fireTask) {
 		return
 	}
 	if _, err := s.Fire(s.fireCtx, task.job, task.slot, false, nil); err != nil {
-		s.log.Error("fire", "jobId", task.job.ID, "err", err, "instance", s.instanceID)
+		s.log.Error("fire", "jobId", task.job.ID, "err", err)
 	}
 }
 
@@ -240,20 +240,20 @@ func (s *Scheduler) SweepOnce(ctx context.Context) {
 	now := time.Now()
 	handleN, staleN, err := s.repo.MarkTimeouts(ctx, now, now.Add(-s.lockTTL))
 	if err != nil {
-		s.log.Error("sweep timeouts", "err", err, "instance", s.instanceID)
+		s.log.Error("sweep timeouts", "err", err)
 		return
 	}
 	if handleN > 0 || staleN > 0 {
-		s.log.Info("sweep timeouts", "handleTimeouts", handleN, "staleTriggers", staleN, "instance", s.instanceID)
+		s.log.Info("sweep timeouts", "handleTimeouts", handleN, "staleTriggers", staleN)
 	}
 	if s.logRetention > 0 {
 		n, err := s.repo.PurgeLogs(ctx, now.Add(-s.logRetention))
 		if err != nil {
-			s.log.Error("purge logs", "err", err, "instance", s.instanceID)
+			s.log.Error("purge logs", "err", err)
 			return
 		}
 		if n > 0 {
-			s.log.Info("purge logs", "deleted", n, "retention", s.logRetention.String(), "instance", s.instanceID)
+			s.log.Info("purge logs", "deleted", n, "retention", s.logRetention.String())
 		}
 	}
 }
@@ -271,7 +271,7 @@ func (s *Scheduler) schedule(ctx context.Context, now time.Time, wait bool) {
 	slot := now.In(s.loc).Truncate(time.Second)
 	jobs, err := s.repo.ListEnabledJobs(ctx)
 	if err != nil {
-		s.log.Error("list enabled jobs", "err", err, "instance", s.instanceID)
+		s.log.Error("list enabled jobs", "err", err)
 	} else {
 		if s.metrics != nil {
 			s.metrics.EnabledJobs.Set(float64(len(jobs)))
@@ -289,7 +289,7 @@ func (s *Scheduler) schedule(ctx context.Context, now time.Time, wait bool) {
 			}
 			if err := s.enqueue(ctx, j, slot); err != nil {
 				if errors.Is(err, errSchedulerSaturated) {
-					s.log.Warn("fire queue full", "jobId", j.ID, "instance", s.instanceID)
+					s.log.Warn("fire queue full", "jobId", j.ID)
 					if s.metrics != nil {
 						s.metrics.ObserveTrigger("shed")
 					}
@@ -399,7 +399,7 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 		}
 		if !ok {
 			s.observe("lock_conflict", started, false)
-			s.log.Info("skip fire, lock held", "jobId", j.ID, "fireTimeMs", fireMs, "instance", s.instanceID)
+			s.log.Info("skip fire, lock held", "jobId", j.ID, "fireTimeMs", fireMs)
 			return FireResult{Skipped: true, Reason: "lock"}, nil
 		}
 	} else {
@@ -428,7 +428,7 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 			return FireResult{}, err
 		}
 		s.observe("duplicate", started, false)
-		s.log.Info("skip fire, unique log conflict", "jobId", j.ID, "fireTimeMs", fireMs, "instance", s.instanceID)
+		s.log.Info("skip fire, unique log conflict", "jobId", j.ID, "fireTimeMs", fireMs)
 		return FireResult{Skipped: true, Reason: "duplicate"}, nil
 	}
 	if err != nil {
@@ -452,13 +452,17 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 		result = "failure"
 	}
 	s.observe(result, started, true)
-	s.log.Info("triggered", "jobId", j.ID, "logId", row.ID, "app", j.AppName, "addr", addr, "code", code, "strategy", j.RouteStrategy, "instance", s.instanceID)
+	s.log.Info("triggered", "jobId", j.ID, "logId", row.ID, "app", j.AppName, "addr", addr, "code", code, "strategy", j.RouteStrategy)
 	return FireResult{Log: row}, nil
 }
 
 func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog, param string) (code int, addr, msg string) {
 	tries := 1 + j.FailRetryCount
 	var lines []string
+	// Addresses that failed a probe or a trigger POST are not contacted again
+	// on a later attempt. A busy idleBeat answer is not a failure: the job may
+	// be idle on the next attempt.
+	failed := map[string]struct{}{}
 	for attempt := 1; attempt <= tries; attempt++ {
 		addrs, err := s.addresses(ctx, j.AppName)
 		if err != nil {
@@ -466,12 +470,16 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 			code = xxl.CodeFail
 			continue
 		}
+		addrs = withoutFailed(addrs, failed)
 		if len(addrs) == 0 {
 			lines = append(lines, fmt.Sprintf("attempt %d: no live executor", attempt))
 			code = xxl.CodeFail
 			continue
 		}
-		chosen, detail, err := s.choose(ctx, j, addrs)
+		chosen, detail, dead, err := s.choose(ctx, j, addrs)
+		for _, deadAddr := range dead {
+			failed[deadAddr] = struct{}{}
+		}
 		if detail != "" {
 			lines = append(lines, strings.TrimSpace(detail))
 		}
@@ -498,6 +506,9 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 			BroadcastIndex:        0,
 			BroadcastTotal:        1,
 		})
+		if runErr != nil || runCode != xxl.CodeSuccess {
+			failed[chosen] = struct{}{}
+		}
 		if runErr != nil {
 			lines = append(lines, fmt.Sprintf("attempt %d: %s %s", attempt, chosen, runErr.Error()))
 			code = xxl.CodeFail
@@ -520,7 +531,7 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 	return code, addr, msg
 }
 
-func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
+func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (string, string, []string, error) {
 	switch j.RouteStrategy {
 	case job.RouteFailover:
 		return s.chooseFailover(ctx, j, addrs)
@@ -529,30 +540,34 @@ func (s *Scheduler) choose(ctx context.Context, j store.Job, addrs []string) (st
 	default:
 		addr, cursor, err := router.Pick(ctx, s.cursors, j.RouteStrategy, j.AppName, j.ID, addrs)
 		if err != nil {
-			return "", "", err
+			return "", "", nil, err
 		}
-		return addr, fmt.Sprintf("cursor=%d address=%s", cursor, addr), nil
+		return addr, fmt.Sprintf("cursor=%d address=%s", cursor, addr), nil, nil
 	}
 }
 
-func (s *Scheduler) chooseFailover(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
+func (s *Scheduler) chooseFailover(ctx context.Context, j store.Job, addrs []string) (string, string, []string, error) {
 	var b strings.Builder
+	var dead []string
 	for _, addr := range addrs {
 		if err := s.exec.Beat(ctx, addr, j.AppName); err != nil {
+			dead = append(dead, addr)
 			fmt.Fprintf(&b, "%s beat failed: %s\n", addr, err.Error())
 			continue
 		}
 		fmt.Fprintf(&b, "%s beat ok\n", addr)
-		return addr, b.String(), nil
+		return addr, b.String(), dead, nil
 	}
-	return "", b.String(), fmt.Errorf("no live executor (failover)")
+	return "", b.String(), dead, fmt.Errorf("no live executor (failover)")
 }
 
-func (s *Scheduler) chooseBusyover(ctx context.Context, j store.Job, addrs []string) (string, string, error) {
-	return router.Busyover(ctx, addrs, func(addr string) router.IdleProbe {
-		code, msg, err := s.exec.IdleBeat(ctx, addr, j.AppName, j.ID)
-		if err != nil {
-			return router.IdleProbe{Err: err}
+func (s *Scheduler) chooseBusyover(ctx context.Context, j store.Job, addrs []string) (string, string, []string, error) {
+	var dead []string
+	addr, trace, err := router.Busyover(ctx, addrs, func(addr string) router.IdleProbe {
+		code, msg, callErr := s.exec.IdleBeat(ctx, addr, j.AppName, j.ID)
+		if callErr != nil {
+			dead = append(dead, addr)
+			return router.IdleProbe{Err: callErr}
 		}
 		if code == xxl.CodeSuccess {
 			if msg == "" {
@@ -565,6 +580,21 @@ func (s *Scheduler) chooseBusyover(ctx context.Context, j store.Job, addrs []str
 		}
 		return router.IdleProbe{Answered: true, Note: msg}
 	})
+	return addr, trace, dead, err
+}
+
+func withoutFailed(addrs []string, failed map[string]struct{}) []string {
+	if len(failed) == 0 {
+		return addrs
+	}
+	out := make([]string, 0, len(addrs))
+	for _, addr := range addrs {
+		if _, skip := failed[addr]; skip {
+			continue
+		}
+		out = append(out, addr)
+	}
+	return out
 }
 
 func (s *Scheduler) addresses(ctx context.Context, appName string) ([]string, error) {
@@ -579,14 +609,21 @@ func (s *Scheduler) addresses(ctx context.Context, appName string) ([]string, er
 }
 
 // OnCallback records executor handle results. Unknown log ids fail the call
-// so the executor can retry the batch.
+// so the executor can retry the batch. A log that already has a handle code
+// is left unchanged. That refusal is xxl.ErrTerminalCallback.
 func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) error {
 	var missing []string
+	terminal := false
 	now := time.Now()
 	for _, it := range items {
 		err := s.repo.UpdateHandleResult(ctx, it.LogID, it.HandleCode, clip(it.HandleMsg, 4000), now)
 		if errors.Is(err, store.ErrNotFound) {
 			missing = append(missing, fmt.Sprintf("%d", it.LogID))
+			continue
+		}
+		if errors.Is(err, store.ErrTerminal) {
+			terminal = true
+			s.log.Warn("callback ignored terminal log", "logId", it.LogID, "handleCode", it.HandleCode)
 			continue
 		}
 		if err != nil {
@@ -595,6 +632,9 @@ func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) 
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("log item not found: %s", strings.Join(missing, ","))
+	}
+	if terminal {
+		return xxl.ErrTerminalCallback
 	}
 	return nil
 }

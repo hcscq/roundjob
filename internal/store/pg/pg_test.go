@@ -58,6 +58,16 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	if err := s.UpdateTriggerResult(ctx, logRow.ID, "http://10.0.0.1:9999/", 200, "ok"); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.UpdateHandleResult(ctx, logRow.ID, 200, "done", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateHandleResult(ctx, logRow.ID, 500, "late", time.Now()); !errors.Is(err, store.ErrTerminal) {
+		t.Fatalf("overwrite err %v", err)
+	}
+	kept, err := s.GetLog(ctx, logRow.ID)
+	if err != nil || kept.HandleCode != 200 || kept.HandleMsg != "done" {
+		t.Fatalf("%+v %v", kept, err)
+	}
 	if err := s.DeleteApp(ctx, name); !errors.Is(err, store.ErrInUse) {
 		t.Fatalf("fk: %v", err)
 	}

@@ -6,7 +6,10 @@
 // This package accepts both callback shapes and does not vendor xxl-job-core.
 package xxl
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 const (
 	CodeSuccess = 200
@@ -18,6 +21,11 @@ const (
 	HeaderAppName   = "XXL-JOB-APPNAME"
 	ContentTypeJSON = "application/json;charset=UTF-8"
 )
+
+// ErrTerminalCallback is returned when a callback would overwrite a log
+// that already has a handle result. The stored row is left unchanged.
+// The admin HTTP handler still answers code 200 so the executor stops retrying.
+var ErrTerminalCallback = errors.New("log already finished")
 
 // ReturnT is the common response envelope.
 //

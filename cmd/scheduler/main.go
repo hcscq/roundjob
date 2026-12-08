@@ -177,6 +177,8 @@ func newLogger(cfg config.Config) *slog.Logger {
 	case "error":
 		level = slog.LevelError
 	}
+	// instance is attached once. Log call sites must not add it again, or JSON
+	// output contains the key twice.
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})).With(
 		"service", "roundjob",
 		"instance", cfg.InstanceID,

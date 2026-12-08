@@ -117,3 +117,22 @@ func TestPurgeLogsDropsOnlyOldRows(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpdateHandleResultRefusesTerminalState(t *testing.T) {
+	s := New()
+	ctx := context.Background()
+	row, err := s.InsertLog(ctx, store.JobLog{JobID: 1, TriggerTime: time.Now(), TriggerTimeMs: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateHandleResult(ctx, row.ID, 200, "done", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateHandleResult(ctx, row.ID, 500, "late", time.Now()); !errors.Is(err, store.ErrTerminal) {
+		t.Fatalf("overwrite err %v", err)
+	}
+	got, err := s.GetLog(ctx, row.ID)
+	if err != nil || got.HandleCode != 200 || got.HandleMsg != "done" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

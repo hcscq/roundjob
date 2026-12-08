@@ -296,6 +296,9 @@ func (s *Store) UpdateHandleResult(_ context.Context, id int64, code int, msg st
 	if !ok {
 		return store.ErrNotFound
 	}
+	if l.HandleCode != 0 {
+		return store.ErrTerminal
+	}
 	l.HandleCode = code
 	l.HandleMsg = msg
 	t := when
