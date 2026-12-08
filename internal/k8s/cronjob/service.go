@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cron "github.com/robfig/cron/v3"
@@ -46,15 +48,49 @@ type Factory func(store.Cluster) (kubernetes.Interface, error)
 // Service serves the /k8s/cronjobs API.
 // namespaceCap is ROUNDJOB_K8S_NAMESPACE_ALLOWLIST. It is a hard upper bound
 // intersected with each cluster row, including rows saved as "*".
+// clients caches the factory result per cluster id so HTTP handlers do not
+// rebuild a clientset and transport on every request. ForgetClient drops one
+// entry after the row is updated or deleted.
 type Service struct {
 	repo         store.Repository
 	factory      Factory
 	namespaceCap string
+
+	mu      sync.Mutex
+	clients map[int64]clientEntry
+}
+
+type clientEntry struct {
+	sig    string
+	client kubernetes.Interface
 }
 
 // New wires the control plane. namespaceCap is the process allow-list.
 func New(repo store.Repository, factory Factory, namespaceCap string) *Service {
-	return &Service{repo: repo, factory: factory, namespaceCap: namespaceCap}
+	return &Service{
+		repo: repo, factory: factory, namespaceCap: namespaceCap,
+		clients: map[int64]clientEntry{},
+	}
+}
+
+// ForgetClient drops the cached client for a cluster id.
+// The next request calls the factory again.
+func (s *Service) ForgetClient(id int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.clients, id)
+	s.mu.Unlock()
+}
+
+func clusterSig(c store.Cluster) string {
+	return strings.Join([]string{
+		c.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		c.KubeconfigPath,
+		c.APIServer,
+		strconv.FormatBool(c.InCluster),
+	}, "\n")
 }
 
 // View is the console projection of a CronJob. It is not an XXL job.
@@ -337,10 +373,20 @@ func (s *Service) client(ctx context.Context, name string) (store.Cluster, kuber
 	if err != nil {
 		return store.Cluster{}, nil, err
 	}
+	sig := clusterSig(c)
+	s.mu.Lock()
+	if e, ok := s.clients[c.ID]; ok && e.sig == sig && e.client != nil {
+		s.mu.Unlock()
+		return c, e.client, nil
+	}
+	s.mu.Unlock()
 	client, err := s.factory(c)
 	if err != nil {
 		return store.Cluster{}, nil, err
 	}
+	s.mu.Lock()
+	s.clients[c.ID] = clientEntry{sig: sig, client: client}
+	s.mu.Unlock()
 	return c, client, nil
 }
 

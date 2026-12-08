@@ -90,6 +90,7 @@ func main() {
 	sched := scheduler.New(scheduler.Options{
 		Repo: repo, Locks: state, Cursors: state, Directory: state, Exec: exec,
 		Metrics: met, Logger: logger, Location: loc, LockTTL: cfg.TriggerLockTTL, InstanceID: cfg.InstanceID,
+		LogRetention: cfg.LogRetention,
 	})
 	xxlHandler := &xxl.Handler{
 		Registry: state, TTL: cfg.RegistryTTL, Token: cfg.AccessToken, Callback: sched, Metrics: met,
@@ -130,6 +131,11 @@ func main() {
 	go registryGauge(ctx, state, met, logger)
 
 	<-ctx.Done()
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), cfg.DrainTimeout())
+	defer drainCancel()
+	if err := sched.Drain(drainCtx); err != nil {
+		logger.Error("drain", "err", err)
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {

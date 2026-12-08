@@ -44,6 +44,28 @@ func TestDevelopmentAllowsEmptyToken(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	c.LogRetention = -time.Second
+	if err := c.Validate(); err == nil {
+		t.Fatal("negative log retention should be rejected")
+	}
+}
+
+func TestLoadDrainAndRetentionDefaults(t *testing.T) {
+	t.Setenv("ROUNDJOB_SHUTDOWN_DRAIN", "")
+	t.Setenv("ROUNDJOB_LOG_RETENTION", "")
+	c := Load()
+	if c.ShutdownDrain != 30*time.Second || c.DrainTimeout() != 30*time.Second {
+		t.Fatalf("drain %s", c.ShutdownDrain)
+	}
+	if c.LogRetention != 30*24*time.Hour {
+		t.Fatalf("retention %s", c.LogRetention)
+	}
+	t.Setenv("ROUNDJOB_LOG_RETENTION", "0s")
+	t.Setenv("ROUNDJOB_SHUTDOWN_DRAIN", "5s")
+	c = Load()
+	if c.LogRetention != 0 || c.DrainTimeout() != 5*time.Second {
+		t.Fatalf("retention %s drain %s", c.LogRetention, c.DrainTimeout())
+	}
 }
 
 func TestExecutorAndKubeconfigDefaults(t *testing.T) {

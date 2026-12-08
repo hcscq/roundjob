@@ -70,6 +70,11 @@ func (c *Client) transport() http.RoundTripper {
 	}
 	// Proxy would connect before DialContext and could forward the token.
 	base.Proxy = nil
+	// DefaultTransport keeps two idle connections per host. One app often
+	// dials the same executor for /beat, /idleBeat, and /run, and several
+	// jobs share that host. A larger pool avoids redialing those keep-alives.
+	base.MaxIdleConns = 256
+	base.MaxIdleConnsPerHost = 32
 	base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return c.policy.DialContext(ctx, network, addr)
 	}

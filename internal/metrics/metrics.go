@@ -56,7 +56,7 @@ func New() *Metrics {
 		}),
 		TickDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "roundjob_scheduler_tick_duration_seconds",
-			Help:    "Wall time of one scheduler tick across all due jobs.",
+			Help:    "Time to select due jobs and queue their fires. Executor calls are not included.",
 			Buckets: prometheus.DefBuckets,
 		}),
 	}

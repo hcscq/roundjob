@@ -86,6 +86,19 @@ func TestClientReadsLegacyContent(t *testing.T) {
 	}
 }
 
+func TestClientPoolsIdleConnsPerHost(t *testing.T) {
+	c := NewClient("t", "/run", time.Second)
+	tr, ok := c.http.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost < 32 || tr.MaxIdleConns < 256 {
+		t.Fatalf("pool per-host=%d idle=%d ok=%v", tr.MaxIdleConnsPerHost, tr.MaxIdleConns, ok)
+	}
+	c.SetAddressPolicy(job.AddressPolicy{})
+	tr, ok = c.http.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost < 32 || tr.MaxIdleConns < 256 {
+		t.Fatal("replacing the address policy rebuilt a transport with the default pool")
+	}
+}
+
 func TestClientDoesNotSendTokenToDeniedAddress(t *testing.T) {
 	hit := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

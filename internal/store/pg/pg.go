@@ -449,6 +449,29 @@ func (s *Store) MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (i
 	return int(tag.RowsAffected()), int(stale.RowsAffected()), nil
 }
 
+// PurgeLogs deletes a bounded batch of logs older than before.
+// Five batches of 1000 keep one sweep from holding a long row lock.
+// A later sweep continues with the next ids.
+func (s *Store) PurgeLogs(ctx context.Context, before time.Time) (int, error) {
+	const batch = 1000
+	const maxBatches = 5
+	total := 0
+	for i := 0; i < maxBatches; i++ {
+		tag, err := s.pool.Exec(ctx, `DELETE FROM job_logs WHERE id IN (
+			SELECT id FROM job_logs WHERE trigger_time < $1 ORDER BY id LIMIT $2
+		)`, before, batch)
+		if err != nil {
+			return total, err
+		}
+		n := int(tag.RowsAffected())
+		total += n
+		if n < batch {
+			break
+		}
+	}
+	return total, nil
+}
+
 func (s *Store) Stats(ctx context.Context, since time.Time) (store.Stats, error) {
 	var st store.Stats
 	err := s.pool.QueryRow(ctx, `SELECT

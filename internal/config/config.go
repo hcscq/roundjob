@@ -32,6 +32,11 @@ type Config struct {
 	SessionTTL            time.Duration
 	RegistryTTL           time.Duration
 	TriggerLockTTL        time.Duration
+	// ShutdownDrain is how long to wait for in-flight fires after the process stops accepting new ones.
+	// Zero means 30s, applied by DrainTimeout.
+	ShutdownDrain time.Duration
+	// LogRetention is how long job_logs rows are kept. Zero disables cleanup.
+	LogRetention          time.Duration
 	XXLPrefix             string
 	TriggerPath           string
 	ExecutorHTTPTimeout   time.Duration
@@ -73,6 +78,8 @@ func Load() Config {
 		SessionTTL:               getenvDuration("ROUNDJOB_SESSION_TTL", 24*time.Hour),
 		RegistryTTL:              getenvDuration("ROUNDJOB_REGISTRY_TTL", 90*time.Second),
 		TriggerLockTTL:           getenvDuration("ROUNDJOB_TRIGGER_LOCK_TTL", 60*time.Second),
+		ShutdownDrain:            getenvDuration("ROUNDJOB_SHUTDOWN_DRAIN", 30*time.Second),
+		LogRetention:             getenvDuration("ROUNDJOB_LOG_RETENTION", 30*24*time.Hour),
 		XXLPrefix:                getenv("ROUNDJOB_XXL_PREFIX", "/xxl-job-admin"),
 		TriggerPath:              getenv("ROUNDJOB_EXECUTOR_TRIGGER_PATH", "/run"),
 		ExecutorHTTPTimeout:      getenvDuration("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT", 3*time.Second),
@@ -113,6 +120,12 @@ func (c Config) Validate() error {
 	}
 	if c.TriggerLockTTL < time.Second {
 		return fmt.Errorf("ROUNDJOB_TRIGGER_LOCK_TTL must be at least 1s")
+	}
+	if c.ShutdownDrain < 0 {
+		return fmt.Errorf("ROUNDJOB_SHUTDOWN_DRAIN must not be negative")
+	}
+	if c.LogRetention < 0 {
+		return fmt.Errorf("ROUNDJOB_LOG_RETENTION must not be negative")
 	}
 	if c.ExecutorHTTPTimeout <= 0 {
 		return fmt.Errorf("ROUNDJOB_EXECUTOR_HTTP_TIMEOUT must be positive")
@@ -193,6 +206,14 @@ func (c Config) EffectiveSessionSecret() (string, bool) {
 		return c.SessionSecret, false
 	}
 	return devSessionSecret, true
+}
+
+// DrainTimeout is ROUNDJOB_SHUTDOWN_DRAIN, or 30s when that value is unset or zero.
+func (c Config) DrainTimeout() time.Duration {
+	if c.ShutdownDrain <= 0 {
+		return 30 * time.Second
+	}
+	return c.ShutdownDrain
 }
 
 // Location resolves ROUNDJOB_TIMEZONE. "Local" uses the process local zone.

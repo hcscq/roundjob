@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,6 +88,28 @@ func TestRepositoryAgainstPostgres(t *testing.T) {
 	}
 	if second.ID != first.ID || second.NamespaceAllowlist != "jobs" || second.KubeconfigPath != first.KubeconfigPath || second.InCluster || second.APIServer != "" {
 		t.Fatalf("upsert overwrote the row: %+v", second)
+	}
+
+	var handleIdx, triggerIdx string
+	if err := s.pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'job_logs_handle_open_idx'`).Scan(&handleIdx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT indexdef FROM pg_indexes WHERE indexname = 'job_logs_trigger_open_idx'`).Scan(&triggerIdx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(handleIdx, "handle_code = 0") || !strings.Contains(triggerIdx, "trigger_code = 0") {
+		t.Fatalf("indexes %s %s", handleIdx, triggerIdx)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if _, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, AppName: name, TriggerTime: old, TriggerTimeMs: old.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.PurgeLogs(ctx, time.Now().Add(-24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("purge %d %v", n, err)
+	}
+	if _, err := s.GetLog(ctx, logRow.ID); err != nil {
+		t.Fatal(err)
 	}
 }
 

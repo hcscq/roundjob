@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/roundjob/roundjob/internal/store"
 )
@@ -81,6 +82,38 @@ func TestMissingAppIsInvalidReference(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.DeleteApp(context.Background(), "billing"); !errors.Is(err, store.ErrInUse) {
+		t.Fatal(err)
+	}
+}
+
+func TestPurgeLogsDropsOnlyOldRows(t *testing.T) {
+	s := New()
+	ctx := context.Background()
+	if _, err := s.CreateApp(ctx, store.App{AppName: "billing", Title: "Billing"}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.CreateJob(ctx, store.Job{AppName: "billing", JobDesc: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	recent := time.Now()
+	if _, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, TriggerTime: old, TriggerTimeMs: old.UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	kept, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, TriggerTime: recent, TriggerTimeMs: recent.UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.PurgeLogs(ctx, time.Now().Add(-24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("purged %d %v", n, err)
+	}
+	if _, err := s.GetLog(ctx, kept.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The unique slot of the purged row can be inserted again.
+	if _, err := s.InsertLog(ctx, store.JobLog{JobID: job.ID, TriggerTime: old, TriggerTimeMs: old.UnixMilli()}); err != nil {
 		t.Fatal(err)
 	}
 }

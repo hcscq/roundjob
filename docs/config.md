@@ -18,6 +18,8 @@
 | `ROUNDJOB_SESSION_TTL` | `24h` | |
 | `ROUNDJOB_REGISTRY_TTL` | `90s` | 注册心跳寿命 |
 | `ROUNDJOB_TRIGGER_LOCK_TTL` | `60s` | `lock:trigger:{jobId}:{fireTimeMs}` |
+| `ROUNDJOB_SHUTDOWN_DRAIN` | `30s` | 收到 SIGINT/SIGTERM 后不再接收新的触发，并等待已经排队的触发结束。到时仍未结束的调用会被取消。至少按这个值等待；`0` 或空值按 30s |
+| `ROUNDJOB_LOG_RETENTION` | `720h` | 调度日志保留多久。扫描超时的同一轮会按批删除 `trigger_time` 更早的 `job_logs`。`0s` 表示不删除。需要归档时在这个窗口之前自行导出；进程只做清理，不另建归档表 |
 | `ROUNDJOB_XXL_PREFIX` | `/xxl-job-admin` | 不能是 `/api` 或 `/k8s` |
 | `ROUNDJOB_EXECUTOR_TRIGGER_PATH` | `/run` | 执行器触发路径。2.x 用 `/run`，xxl-job-core 3.5.0 用 `/trigger` |
 | `ROUNDJOB_EXECUTOR_HTTP_TIMEOUT` | `3s` | 调用执行器的 HTTP 超时 |
