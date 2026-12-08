@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -85,14 +86,21 @@ func (s *Service) ForgetClient(id int64) {
 	s.mu.Unlock()
 }
 
-// clusterSig is the client cache key. The kubeconfig mtime is included so a
-// rotated Secret is picked up without an update to the cluster row. In-cluster
+// clusterSig is the client cache key. The kubeconfig mtime, size, and resolved
+// path are included so a rotated Secret is picked up without an update to the
+// cluster row. Size covers an in-place rewrite that keeps the previous mtime.
+// The resolved path covers a Kubernetes ..data symlink swing onto a new
+// directory when the file's size and mtime happen to match. In-cluster
 // clients do not read that file.
 func clusterSig(c store.Cluster) string {
-	mod := ""
+	mod, size, resolved := "", "", ""
 	if path := strings.TrimSpace(c.KubeconfigPath); path != "" && !c.InCluster {
 		if info, err := os.Stat(path); err == nil {
 			mod = info.ModTime().UTC().Format(time.RFC3339Nano)
+			size = strconv.FormatInt(info.Size(), 10)
+		}
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			resolved = real
 		}
 	}
 	return strings.Join([]string{
@@ -101,6 +109,8 @@ func clusterSig(c store.Cluster) string {
 		c.APIServer,
 		strconv.FormatBool(c.InCluster),
 		mod,
+		size,
+		resolved,
 	}, "\n")
 }
 

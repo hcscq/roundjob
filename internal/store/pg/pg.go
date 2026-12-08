@@ -116,7 +116,26 @@ func splitSQL(sql string) []string {
 	return out
 }
 
+// fkOp is the statement that produced a 23503.
+// PostgreSQL sets TableName from errtableconstraint to the table that owns
+// the foreign key. For jobs_app_name_fkey that table is jobs both when an
+// insert points at a missing app and when DELETE FROM apps is still
+// referenced by jobs. lc_messages text cannot tell those apart.
+type fkOp int
+
+const (
+	// fkRestrict is a parent delete (or any statement that is not a job write).
+	// 23503 stays ErrInUse.
+	fkRestrict fkOp = iota
+	// fkChildWrite is INSERT or UPDATE of jobs. TableName jobs is a missing app.
+	fkChildWrite
+)
+
 func mapErr(err error) error {
+	return mapErrOp(err, fkRestrict)
+}
+
+func mapErrOp(err error, op fkOp) error {
 	if err == nil {
 		return nil
 	}
@@ -129,9 +148,7 @@ func mapErr(err error) error {
 		case "23505":
 			return store.ErrConflict
 		case "23503":
-			// Inserting a child that points at a missing parent is not "in use".
-			// Deleting a parent that still has children stays ErrInUse.
-			if foreignKeyMissingParent(pgErr) {
+			if op == fkChildWrite && foreignKeyMissingParent(pgErr) {
 				return store.ErrInvalidReference
 			}
 			return store.ErrInUse
@@ -140,11 +157,10 @@ func mapErr(err error) error {
 	return err
 }
 
-// foreignKeyMissingParent reports a 23503 from writing the child row.
-// PostgreSQL sets TableName from errtableconstraint, which is the table the
-// statement touched and does not depend on lc_messages. jobs.app_name
-// references apps, so a violation on jobs is a missing parent. A violation
-// on apps, or an error without a table name, stays "in use".
+// foreignKeyMissingParent reports a 23503 whose constraint lives on jobs.
+// TableName comes from errtableconstraint and does not depend on lc_messages.
+// Callers must also pass fkChildWrite: a delete of apps reports the same
+// table name, and that case is ErrInUse.
 func foreignKeyMissingParent(pgErr *pgconn.PgError) bool {
 	if pgErr == nil {
 		return false
@@ -246,7 +262,7 @@ func (s *Store) CreateJob(ctx context.Context, j store.Job) (store.Job, error) {
 		RETURNING `+jobCols,
 		j.AppName, j.JobDesc, j.Cron, j.RouteStrategy, j.BlockStrategy, j.ExecutorHandler, j.ExecutorParam, j.ExecutorTimeout, j.FailRetryCount, j.GlueType, j.MisfireStrategy, j.Enabled, j.Author, j.AlarmEmail)
 	out, err := scanJob(row)
-	return out, mapErr(err)
+	return out, mapErrOp(err, fkChildWrite)
 }
 
 func (s *Store) UpdateJob(ctx context.Context, j store.Job) (store.Job, error) {
@@ -254,7 +270,7 @@ func (s *Store) UpdateJob(ctx context.Context, j store.Job) (store.Job, error) {
 		WHERE id=$1 RETURNING `+jobCols,
 		j.ID, j.AppName, j.JobDesc, j.Cron, j.RouteStrategy, j.BlockStrategy, j.ExecutorHandler, j.ExecutorParam, j.ExecutorTimeout, j.FailRetryCount, j.GlueType, j.MisfireStrategy, j.Enabled, j.Author, j.AlarmEmail)
 	out, err := scanJob(row)
-	return out, mapErr(err)
+	return out, mapErrOp(err, fkChildWrite)
 }
 
 func (s *Store) DeleteJob(ctx context.Context, id int64) error {
@@ -571,14 +587,5 @@ func (s *Store) UpsertClusterByName(ctx context.Context, c store.Cluster) (store
 }
 
 func normPage(page, pageSize int) (int, int) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-	return page, pageSize
+	return store.NormalizePage(page, pageSize)
 }

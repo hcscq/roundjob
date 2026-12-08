@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"sigs.k8s.io/yaml"
 
 	"github.com/roundjob/roundjob/internal/auth"
 	"github.com/roundjob/roundjob/internal/config"
@@ -89,6 +88,10 @@ func (s *Server) Handler() http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Roundjob-Instance", s.cfg.InstanceID)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
+			w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 			next.ServeHTTP(w, r)
 		})
 	})
@@ -261,13 +264,8 @@ func (s *Server) openAPIYAML(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) openAPIJSON(w http.ResponseWriter, r *http.Request) {
-	b, err := yaml.YAMLToJSON(openapi.Spec)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "openapi")
-		return
-	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_, _ = w.Write(b)
+	_, _ = w.Write(openapi.SpecJSON)
 }
 
 func (s *Server) logRequests(next http.Handler) http.Handler {

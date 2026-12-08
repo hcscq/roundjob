@@ -502,12 +502,7 @@ func (s *Store) UpsertClusterByName(_ context.Context, c store.Cluster) (store.C
 }
 
 func pageSlice(all []store.Job, page, pageSize int) []store.Job {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
+	page, pageSize = store.NormalizePage(page, pageSize)
 	start := (page - 1) * pageSize
 	if start >= len(all) {
 		return []store.Job{}
@@ -520,12 +515,7 @@ func pageSlice(all []store.Job, page, pageSize int) []store.Job {
 }
 
 func pageSliceLog(all []store.JobLog, page, pageSize int) []store.JobLog {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
+	page, pageSize = store.NormalizePage(page, pageSize)
 	start := (page - 1) * pageSize
 	if start >= len(all) {
 		return []store.JobLog{}

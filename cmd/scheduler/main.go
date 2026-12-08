@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -72,7 +73,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	rdb, err := openRedis(cfg)
+	rdb, err := openRedis(ctx, cfg)
 	if err != nil {
 		logger.Error("redis", "err", err)
 		os.Exit(1)
@@ -147,16 +148,13 @@ func main() {
 }
 
 func healthcheck() int {
-	addr := os.Getenv("ROUNDJOB_HTTP_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	host := addr
-	if strings.HasPrefix(host, ":") {
-		host = "127.0.0.1" + host
+	url, err := healthcheckURL(os.Getenv("ROUNDJOB_HTTP_ADDR"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
 	}
 	client := http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get("http://" + host + "/healthz")
+	resp, err := client.Get(url)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -167,6 +165,24 @@ func healthcheck() int {
 		return 1
 	}
 	return 0
+}
+
+// healthcheckURL turns the listen address into a loopback probe URL.
+// SplitHostPort accepts ":8080", "0.0.0.0:8080", and "[::]:8080". Unspecified
+// bind addresses are dialed on 127.0.0.1. A specific host is left as-is.
+func healthcheckURL(addr string) (string, error) {
+	if addr == "" {
+		addr = ":8080"
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", err
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz", nil
 }
 
 func newLogger(cfg config.Config) *slog.Logger {
@@ -187,7 +203,21 @@ func newLogger(cfg config.Config) *slog.Logger {
 	)
 }
 
-func openRedis(cfg config.Config) (*redis.Client, error) {
+func openRedis(ctx context.Context, cfg config.Config) (*redis.Client, error) {
+	rdb, err := newRedis(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := rdb.Ping(pingCtx).Err(); err != nil {
+		_ = rdb.Close()
+		return nil, fmt.Errorf("redis ping: %w", err)
+	}
+	return rdb, nil
+}
+
+func newRedis(cfg config.Config) (*redis.Client, error) {
 	if strings.Contains(cfg.RedisAddr, "://") {
 		opt, err := redis.ParseURL(cfg.RedisAddr)
 		if err != nil {

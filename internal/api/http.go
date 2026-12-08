@@ -63,6 +63,44 @@ func queryInt(r *http.Request, key string, fallback int) int {
 	return n
 }
 
+// queryIntStrict rejects a present value that is not an integer.
+// An empty value returns fallback.
+func queryIntStrict(r *http.Request, key string, fallback int) (int, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return fallback, nil
+	}
+	return strconv.Atoi(v)
+}
+
+// queryIntOptional reports whether key was present. A non-integer value is an error.
+func queryIntOptional(r *http.Request, key string) (int, bool, error) {
+	v := r.URL.Query().Get(key)
+	if v == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return 0, false, err
+	}
+	return n, true, nil
+}
+
+func listPage(w http.ResponseWriter, r *http.Request) (int, int, bool) {
+	page, err := queryIntStrict(r, "page", 1)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid page")
+		return 0, 0, false
+	}
+	size, err := queryIntStrict(r, "pageSize", 20)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid pageSize")
+		return 0, 0, false
+	}
+	page, size = store.NormalizePage(page, size)
+	return page, size, true
+}
+
 func (s *Server) mapStore(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):

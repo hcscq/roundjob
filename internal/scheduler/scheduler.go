@@ -641,6 +641,10 @@ func (s *Scheduler) OnCallback(ctx context.Context, items []xxl.HandleCallback) 
 	return nil
 }
 
+// ErrNoExecutorAddress is a log that was never dispatched. Kill and the log
+// proxy have no address to call.
+var ErrNoExecutorAddress = errors.New("log has no executor address")
+
 // Kill forwards /kill to the address that ran the log.
 func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) {
 	row, err := s.repo.GetLog(ctx, logID)
@@ -648,7 +652,7 @@ func (s *Scheduler) Kill(ctx context.Context, logID int64) (int, string, error) 
 		return 0, "", err
 	}
 	if row.ExecutorAddress == "" {
-		return xxl.CodeFail, "log has no executor address", nil
+		return 0, "", ErrNoExecutorAddress
 	}
 	return s.exec.Kill(ctx, row.ExecutorAddress, row.AppName, row.JobID)
 }
@@ -660,7 +664,7 @@ func (s *Scheduler) ExecutorLog(ctx context.Context, logID int64, fromLineNum in
 		return xxl.LogResult{}, err
 	}
 	if row.ExecutorAddress == "" {
-		return xxl.LogResult{}, fmt.Errorf("log has no executor address")
+		return xxl.LogResult{}, ErrNoExecutorAddress
 	}
 	if fromLineNum <= 0 {
 		fromLineNum = 1

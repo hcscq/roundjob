@@ -41,7 +41,7 @@ services:
 
   xxl-core-it:
     profiles: ["xxl-core-it"]
-    image: golang:1.22
+    image: golang:1.24
     working_dir: /src
     volumes:
       - ..:/src

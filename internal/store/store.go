@@ -167,3 +167,19 @@ type Repository interface {
 	// replicas must not observe ErrConflict: the loser reads the winner's row.
 	UpsertClusterByName(ctx context.Context, c Cluster) (Cluster, error)
 }
+
+// NormalizePage clamps list paging so callers and stores agree.
+// page below 1 becomes 1. pageSize below 1 becomes 20. pageSize above 100
+// becomes 100.
+func NormalizePage(page, pageSize int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	return page, pageSize
+}

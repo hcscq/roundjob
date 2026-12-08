@@ -228,17 +228,27 @@ func TestTwoReplicasNoDoubleFire(t *testing.T) {
 }
 
 func TestUniqueIndexAbortsSecondFire(t *testing.T) {
-	sched, repo, ex, st := harness(t, allowAll{})
+	_, repo, ex, st := harness(t, allowAll{})
 	ctx := context.Background()
 	seed(t, repo, 1, job.RouteRandom, "0 0 0 * * ?")
 	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	// Two schedulers, like two replicas. One scheduler's Tick shares a WaitGroup,
+	// and overlapping Wait/Add is a race. The unique index is what stops the
+	// second fire: both locks succeed.
+	mk := func(id string) *Scheduler {
+		return New(Options{
+			Repo: repo, Locks: allowAll{}, Cursors: st, Directory: st, Exec: ex,
+			Metrics: metrics.New(), Location: time.UTC, LockTTL: time.Minute, InstanceID: id,
+		})
+	}
+	s1, s2 := mk("r1"), mk("r2")
 	when := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); sched.Tick(ctx, when) }()
-	go func() { defer wg.Done(); sched.Tick(ctx, when) }()
+	go func() { defer wg.Done(); s1.Tick(ctx, when) }()
+	go func() { defer wg.Done(); s2.Tick(ctx, when) }()
 	wg.Wait()
 	if ex.count() != 1 {
 		t.Fatalf("runs=%d", ex.count())

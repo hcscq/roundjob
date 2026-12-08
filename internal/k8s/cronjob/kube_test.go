@@ -50,19 +50,20 @@ func TestKubeconfigPathMustStayInDirectory(t *testing.T) {
 		t.Fatal("empty directory")
 	}
 
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(outside, link); err != nil {
-		if runtime.GOOS == "windows" {
-			t.Logf("symlink: %v", err)
-			return
+	t.Run("symlink escape", func(t *testing.T) {
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(outside, link); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skip(err.Error())
+			}
+			t.Fatal(err)
 		}
-		t.Fatal(err)
-	}
-	p := Policy{KubeconfigDir: dir}
-	_, err := LoadConfig(p, store.Cluster{Name: "dev", KubeconfigPath: link})
-	if err == nil || !strings.Contains(err.Error(), "escapes") {
-		t.Fatalf("symlink: %v", err)
-	}
+		p := Policy{KubeconfigDir: dir}
+		_, err := LoadConfig(p, store.Cluster{Name: "dev", KubeconfigPath: link})
+		if err == nil || !strings.Contains(err.Error(), "escapes") {
+			t.Fatalf("symlink: %v", err)
+		}
+	})
 }
 
 func TestLoadConfigAllowsSymlinkedDirectory(t *testing.T) {

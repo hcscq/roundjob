@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -662,6 +663,150 @@ func TestReadyzFailsWhileDraining(t *testing.T) {
 	if status("/healthz") != http.StatusOK {
 		t.Fatal("healthz stays up during drain")
 	}
+	res, err := http.Get(admin.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	for k, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "no-referrer",
+	} {
+		if res.Header.Get(k) != want {
+			t.Fatalf("header %s = %q", k, res.Header.Get(k))
+		}
+	}
+	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "default-src 'self'") {
+		t.Fatalf("csp %q", res.Header.Get("Content-Security-Policy"))
+	}
+}
+
+func TestListQueryAndLogProxy(t *testing.T) {
+	repo := mem.New()
+	cfg := config.Config{
+		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
+		XXLPrefix: "/xxl-job-admin", TriggerPath: "/run",
+		RegistryTTL: time.Minute, TriggerLockTTL: time.Minute,
+		ExecutorHTTPTimeout: time.Second, Timezone: "UTC", InstanceID: "api-test",
+		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	exec := &proxyExec{killCode: xxl.CodeSuccess, killMsg: "killed", log: xxl.LogResult{LogContent: "line"}}
+	sched := scheduler.New(scheduler.Options{
+		Repo: repo, Exec: exec, Logger: logger, Location: time.UTC, Parallel: 1, Queue: 1,
+	})
+	srv := New(Dependencies{
+		Config: cfg, Logger: logger, Repo: repo, Sched: sched, Metrics: metrics.New(),
+		Auth: auth.New(repo, secret, time.Hour), XXL: &xxl.Handler{},
+	})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+
+	status, raw := do(t, http.MethodGet, admin.URL+"/api/jobs?page=0&pageSize=500", token, nil)
+	var page struct {
+		Page     int `json:"page"`
+		PageSize int `json:"pageSize"`
+	}
+	if status != http.StatusOK || json.Unmarshal(raw, &page) != nil || page.Page != 1 || page.PageSize != 100 {
+		t.Fatalf("normalized jobs page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/jobs?page=abc", token, nil); status != http.StatusBadRequest {
+		t.Fatalf("bad page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?page=2&pageSize=5", token, nil); status != http.StatusOK || json.Unmarshal(raw, &page) != nil || page.Page != 2 || page.PageSize != 5 {
+		t.Fatalf("logs page %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?triggerCode=nope", token, nil); status != http.StatusBadRequest || !bytes.Contains(raw, []byte("invalid triggerCode")) {
+		t.Fatalf("bad triggerCode %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?handleCode=zz", token, nil); status != http.StatusBadRequest || !bytes.Contains(raw, []byte("invalid handleCode")) {
+		t.Fatalf("bad handleCode %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs?handleCode=0", token, nil); status != http.StatusOK {
+		t.Fatalf("handleCode 0 %d %s", status, raw)
+	}
+
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/99/executor-log", token, nil); status != http.StatusNotFound {
+		t.Fatalf("missing executor log %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/99/kill", token, map[string]any{}); status != http.StatusNotFound {
+		t.Fatalf("missing kill %d %s", status, raw)
+	}
+	row, err := repo.InsertLog(context.Background(), store.JobLog{JobID: 1, AppName: "billing", TriggerTime: time.Unix(10, 0).UTC(), TriggerTimeMs: 10000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusConflict {
+		t.Fatalf("executor log without address %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusConflict {
+		t.Fatalf("kill without address %d %s", status, raw)
+	}
+	if err := repo.UpdateTriggerResult(context.Background(), row.ID, "http://10.0.0.9:9999/", 200, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	exec.setErr(fmt.Errorf("dial tcp 10.0.0.9:9999: connection refused"))
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusBadGateway || bytes.Contains(raw, []byte("10.0.0.9")) {
+		t.Fatalf("executor log dial %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusBadGateway || bytes.Contains(raw, []byte("10.0.0.9")) {
+		t.Fatalf("kill dial %d %s", status, raw)
+	}
+	exec.setErr(nil)
+	if status, raw = do(t, http.MethodGet, admin.URL+"/api/logs/"+itoa(row.ID)+"/executor-log", token, nil); status != http.StatusOK || !bytes.Contains(raw, []byte("line")) {
+		t.Fatalf("executor log %d %s", status, raw)
+	}
+	if status, raw = do(t, http.MethodPost, admin.URL+"/api/logs/"+itoa(row.ID)+"/kill", token, map[string]any{}); status != http.StatusOK || !bytes.Contains(raw, []byte(`"code":200`)) {
+		t.Fatalf("kill %d %s", status, raw)
+	}
+}
+
+type proxyExec struct {
+	mu       sync.Mutex
+	killCode int
+	killMsg  string
+	err      error
+	log      xxl.LogResult
+}
+
+func (p *proxyExec) setErr(err error) {
+	p.mu.Lock()
+	p.err = err
+	p.mu.Unlock()
+}
+
+func (p *proxyExec) snapshot() (int, string, error, xxl.LogResult) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.killCode, p.killMsg, p.err, p.log
+}
+
+func (p *proxyExec) Beat(context.Context, string, string) error { return nil }
+func (p *proxyExec) IdleBeat(context.Context, string, string, int64) (int, string, error) {
+	return xxl.CodeSuccess, "", nil
+}
+func (p *proxyExec) Run(context.Context, string, string, xxl.TriggerParam) (int, string, error) {
+	return xxl.CodeSuccess, "", nil
+}
+func (p *proxyExec) Kill(context.Context, string, string, int64) (int, string, error) {
+	code, msg, err, _ := p.snapshot()
+	if err != nil {
+		return 0, "", err
+	}
+	return code, msg, nil
+}
+func (p *proxyExec) FetchLog(context.Context, string, string, xxl.LogParam) (xxl.LogResult, error) {
+	_, _, err, log := p.snapshot()
+	if err != nil {
+		return xxl.LogResult{}, err
+	}
+	return log, nil
 }
 
 // containsPath reports whether raw includes path, including the backslash
