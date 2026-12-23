@@ -105,3 +105,83 @@ func TestClientBackoffResetAndReadTimeout(t *testing.T) {
 		t.Fatalf("expected backoff reset to ~20ms after registered session, got gap %v", gapAfterReset)
 	}
 }
+
+func TestClientHeartbeatMetrics(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	hbCh := make(chan wsagent.HeartbeatPayload, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var env wsagent.Envelope
+		_ = json.Unmarshal(raw, &env)
+		ack, _ := wsagent.EncodeEnvelope(wsagent.FrameRegisterAck, env.ReqID, wsagent.RegisterAckPayload{
+			Accepted:            true,
+			HeartbeatIntervalMs: 30,
+		})
+		_ = conn.WriteMessage(websocket.TextMessage, ack)
+
+		for {
+			_, frameRaw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var inEnv wsagent.Envelope
+			if err := json.Unmarshal(frameRaw, &inEnv); err != nil {
+				continue
+			}
+			if inEnv.Type == wsagent.FrameHeartbeat {
+				hb, err := wsagent.DecodePayload[wsagent.HeartbeatPayload](inEnv.Payload)
+				if err == nil {
+					select {
+					case hbCh <- hb:
+					default:
+					}
+				}
+				ackHB, _ := wsagent.EncodeEnvelope(wsagent.FrameHeartbeatAck, inEnv.ReqID, wsagent.HeartbeatAckPayload{
+					ServerTime: time.Now().UTC(),
+				})
+				_ = conn.WriteMessage(websocket.TextMessage, ackHB)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	client := wsagent.NewClient(wsagent.Config{
+		ServerURL:         srv.URL,
+		Token:             "tok",
+		NodeID:            "metrics-node",
+		AppName:           "edge",
+		HeartbeatInterval: 30 * time.Millisecond,
+		HeartbeatMetrics: func() map[string]any {
+			return map[string]any{"cpuLoad": 0.42, "queueDepth": 3}
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	select {
+	case hb := <-hbCh:
+		cancel()
+		if hb.NodeID != "metrics-node" {
+			t.Fatalf("unexpected nodeId: %q", hb.NodeID)
+		}
+		if hb.Metrics["cpuLoad"] != 0.42 || hb.Metrics["queueDepth"] != float64(3) {
+			t.Fatalf("unexpected heartbeat metrics: %+v", hb.Metrics)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for heartbeat frame with metrics")
+	}
+	<-done
+}

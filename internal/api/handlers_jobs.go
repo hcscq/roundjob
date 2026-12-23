@@ -1151,7 +1151,14 @@ func (s *Server) executorLog(w http.ResponseWriter, r *http.Request) {
 	from := queryInt(r, "fromLineNum", 1)
 	result, err := s.sched.FetchLog(r.Context(), id, from)
 	if err != nil {
-		writeErr(w, http.StatusBadGateway, err.Error())
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			s.mapStore(w, err)
+		case errors.Is(err, plugin.ErrForbidden):
+			writeErr(w, http.StatusForbidden, err.Error())
+		default:
+			writeErr(w, http.StatusBadGateway, err.Error())
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -1188,6 +1195,8 @@ func (s *Server) streamLog(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			s.mapStore(w, err)
+		case errors.Is(err, plugin.ErrForbidden):
+			writeErr(w, http.StatusForbidden, err.Error())
 		case errors.Is(err, scheduler.ErrLogStreamUnsupported):
 			writeErr(w, http.StatusNotImplemented, err.Error())
 		default:

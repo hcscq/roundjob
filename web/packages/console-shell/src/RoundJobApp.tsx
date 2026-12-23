@@ -354,7 +354,7 @@ export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], bra
           />
         );
       case '/logs':
-        return <LogsPage initialOpenLog={pendingOpenLog} />;
+        return <LogsPage manifest={manifest} initialOpenLog={pendingOpenLog} />;
       case '/plugins/wsagent/nodes':
         return <AgentsPage manifest={manifest} />;
       case '/clusters':

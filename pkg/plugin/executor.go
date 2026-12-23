@@ -3,12 +3,16 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 )
+
+// ErrForbidden indicates that an executor or plugin rejected an operation due to authorization or tenancy rules.
+var ErrForbidden = errors.New("forbidden")
 
 // TargetInstance represents one routable execution target (HTTP executor or agent node).
 type TargetInstance struct {

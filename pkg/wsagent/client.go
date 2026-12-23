@@ -26,6 +26,7 @@ type Config struct {
 	AppName             string
 	Labels              map[string]string
 	Capabilities        map[string]any
+	HeartbeatMetrics    func() map[string]any
 	Version             string
 	HeartbeatInterval   time.Duration
 	ReconnectMinBackoff time.Duration
@@ -250,8 +251,13 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 			case <-sessionCtx.Done():
 				return
 			case <-t.C:
+				var hbMetrics map[string]any
+				if c.cfg.HeartbeatMetrics != nil {
+					hbMetrics = c.cfg.HeartbeatMetrics()
+				}
 				if err := sendEnvelope(FrameHeartbeat, "", HeartbeatPayload{
 					NodeID:       c.cfg.NodeID,
+					Metrics:      hbMetrics,
 					ActiveLogIDs: c.activeLogIDs(),
 				}); err != nil {
 					cancelSession()

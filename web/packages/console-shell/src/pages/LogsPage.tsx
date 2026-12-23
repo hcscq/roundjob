@@ -3,9 +3,12 @@ import { Button, Input, Space, Table, Tag, message } from 'antd';
 import { FileTextOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
 import { LogStreamDrawer } from '../components/LogStreamDrawer';
-import type { JobLogRecord } from '../types';
+import type { JobLogRecord, PluginManifestResponse } from '../types';
 
-export const LogsPage: React.FC<{ initialOpenLog?: JobLogRecord | null }> = ({ initialOpenLog }) => {
+export const LogsPage: React.FC<{
+  manifest?: PluginManifestResponse;
+  initialOpenLog?: JobLogRecord | null;
+}> = ({ manifest, initialOpenLog }) => {
   const [items, setItems] = useState<JobLogRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -120,6 +123,7 @@ export const LogsPage: React.FC<{ initialOpenLog?: JobLogRecord | null }> = ({ i
       <LogStreamDrawer
         log={activeLog}
         open={Boolean(activeLog)}
+        manifest={manifest}
         onClose={() => setActiveLog(null)}
         onRetried={(newLog) => {
           setActiveLog(newLog);

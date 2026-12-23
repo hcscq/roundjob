@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -1566,4 +1569,239 @@ func getJSON(t *testing.T, url, token string, dst any) {
 func itoa(n int64) string {
 	b, _ := json.Marshal(n)
 	return strings.TrimSpace(string(b))
+}
+
+type forbiddenLogPlugin struct {
+	forbid atomic.Bool
+}
+
+func (f *forbiddenLogPlugin) ID() string          { return "fmock" }
+func (f *forbiddenLogPlugin) Name() string        { return "Forbidden Log Mock" }
+func (f *forbiddenLogPlugin) Version() string     { return "0.2.1" }
+func (f *forbiddenLogPlugin) Description() string { return "Tests ErrForbidden mapping" }
+func (f *forbiddenLogPlugin) ExecutorType() string {
+	return "fmock"
+}
+func (f *forbiddenLogPlugin) ResolveTargets(context.Context, plugin.TargetRequest) ([]plugin.TargetInstance, error) {
+	return []plugin.TargetInstance{{Address: "fmock-1", TTLSeconds: 30}}, nil
+}
+func (f *forbiddenLogPlugin) Beat(context.Context, string) error { return nil }
+func (f *forbiddenLogPlugin) Dispatch(context.Context, plugin.DispatchRequest) (plugin.DispatchResult, error) {
+	return plugin.DispatchResult{Code: 200, Message: "ok"}, nil
+}
+func (f *forbiddenLogPlugin) Kill(context.Context, plugin.KillRequest) (plugin.KillResult, error) {
+	return plugin.KillResult{Code: 200, Message: "ok"}, nil
+}
+func (f *forbiddenLogPlugin) FetchLog(context.Context, plugin.LogRequest) (plugin.LogChunk, error) {
+	if f.forbid.Load() {
+		return plugin.LogChunk{}, fmt.Errorf("tenant mismatch: %w", plugin.ErrForbidden)
+	}
+	return plugin.LogChunk{}, errors.New("backend unreachable")
+}
+func (f *forbiddenLogPlugin) StreamLog(context.Context, plugin.LogRequest) (<-chan plugin.LogEvent, error) {
+	if f.forbid.Load() {
+		return nil, fmt.Errorf("tenant stream denied: %w", plugin.ErrForbidden)
+	}
+	return nil, errors.New("stream backend unreachable")
+}
+
+func TestExecutorLogAndStreamErrForbidden(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	fp := &forbiddenLogPlugin{}
+	fp.forbid.Store(true)
+
+	a, err := app.New(
+		context.Background(),
+		app.WithConfig(app.Config{
+			AccessToken:         "tok-forbid",
+			SessionSecret:       "forbid-session-secret-1234567890",
+			SessionTTL:          time.Hour,
+			Timezone:            "UTC",
+			InstanceID:          "forbid-test",
+			AdminUser:     "admin",
+			AdminPassword: "admin-pass-1",
+			TriggerPath:   "/run",
+		}),
+		app.WithInMemoryStore(),
+		app.WithRedisClient(rdb),
+		app.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+		app.WithPlugin(fp),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(srv.Close)
+
+	tok := login(t, srv.URL, "admin", "admin-pass-1")
+	if st, raw := doReq(t, http.MethodPost, srv.URL+"/api/apps", tok, map[string]any{
+		"appName": "fapp", "title": "F App", "executorType": "fmock",
+	}); st != http.StatusCreated {
+		t.Fatalf("create app: %d %s", st, raw)
+	}
+	st, jobRaw := doReq(t, http.MethodPost, srv.URL+"/api/jobs", tok, map[string]any{
+		"appName": "fapp", "executorType": "fmock", "jobDesc": "fjob", "cron": "0 0 * * * ?",
+		"routeStrategy": "APP_ROUND", "executorHandler": "run",
+	})
+	if st != http.StatusCreated {
+		t.Fatalf("create job: %d %s", st, jobRaw)
+	}
+	var created store.Job
+	_ = json.Unmarshal(jobRaw, &created)
+
+	st, logRaw := doReq(t, http.MethodPost, srv.URL+"/api/jobs/"+itoa(created.ID)+"/trigger", tok, map[string]any{})
+	if st != http.StatusOK {
+		t.Fatalf("trigger job: %d %s", st, logRaw)
+	}
+	var logRow store.JobLog
+	_ = json.Unmarshal(logRaw, &logRow)
+
+	// plugin.ErrForbidden -> 403 Forbidden on both /executor-log and /stream.
+	if st, body := doReq(t, http.MethodGet, srv.URL+"/api/logs/"+itoa(logRow.ID)+"/executor-log?fromLineNum=1", tok, nil); st != http.StatusForbidden {
+		t.Fatalf("expected 403 for ErrForbidden on executor-log, got %d %s", st, body)
+	}
+	if st, body := doReq(t, http.MethodGet, srv.URL+"/api/logs/"+itoa(logRow.ID)+"/stream?fromLineNum=1", tok, nil); st != http.StatusForbidden {
+		t.Fatalf("expected 403 for ErrForbidden on stream, got %d %s", st, body)
+	}
+
+	// Non-forbidden error still maps to 502 Bad Gateway.
+	fp.forbid.Store(false)
+	if st, body := doReq(t, http.MethodGet, srv.URL+"/api/logs/"+itoa(logRow.ID)+"/executor-log?fromLineNum=1", tok, nil); st != http.StatusBadGateway {
+		t.Fatalf("expected 502 for generic error on executor-log, got %d %s", st, body)
+	}
+	if st, body := doReq(t, http.MethodGet, srv.URL+"/api/logs/"+itoa(logRow.ID)+"/stream?fromLineNum=1", tok, nil); st != http.StatusBadGateway {
+		t.Fatalf("expected 502 for generic error on stream, got %d %s", st, body)
+	}
+}
+
+func TestLogoutCSRFProtection(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	a, err := app.New(
+		context.Background(),
+		app.WithConfig(app.Config{
+			AccessToken:         "tok-logout",
+			SessionSecret:       "logout-session-secret-1234567890",
+			SessionTTL:          time.Hour,
+			Timezone:            "UTC",
+			InstanceID:          "logout-csrf-test",
+			AdminUser:     "admin",
+			AdminPassword: "admin-pass-1",
+			CSRFEnabled:   true,
+			TriggerPath:   "/run",
+		}),
+		app.WithInMemoryStore(),
+		app.WithRedisClient(rdb),
+		app.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.Background()) })
+
+	srv := httptest.NewServer(a.Handler())
+	t.Cleanup(srv.Close)
+
+	// Cookie login.
+	loginReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/login", bytes.NewBufferString(`{"username":"admin","password":"admin-pass-1","setCookie":true}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginResp, err := http.DefaultClient.Do(loginReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loginBody struct {
+		Token     string `json:"token"`
+		CSRFToken string `json:"csrfToken"`
+	}
+	_ = json.NewDecoder(loginResp.Body).Decode(&loginBody)
+	loginResp.Body.Close()
+	cookies := loginResp.Cookies()
+	if loginResp.StatusCode != http.StatusOK || len(cookies) < 2 || loginBody.CSRFToken == "" || loginBody.Token == "" {
+		t.Fatalf("unexpected cookie login response: %d cookies=%+v body=%+v", loginResp.StatusCode, cookies, loginBody)
+	}
+
+	// Cross-site / missing CSRF cookie logouts MUST be blocked with 403.
+	for _, tc := range []struct {
+		name   string
+		origin string
+		csrf   string
+	}{
+		{name: "missing origin and csrf"},
+		{name: "evil origin with csrf", origin: "https://evil.example", csrf: loginBody.CSRFToken},
+		{name: "valid origin wrong csrf", origin: srv.URL, csrf: "wrong-csrf"},
+	} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/logout", bytes.NewBufferString(`{}`))
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if tc.csrf != "" {
+			req.Header.Set("X-CSRF-Token", tc.csrf)
+		}
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 on cross-site/invalid CSRF logout, got %d", tc.name, res.StatusCode)
+		}
+	}
+
+	// Cookie session must still be intact after blocked CSRF logouts.
+	meReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
+	for _, c := range cookies {
+		meReq.AddCookie(c)
+	}
+	meRes, err := http.DefaultClient.Do(meReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meRes.Body.Close()
+	if meRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected session cookie to remain valid after blocked CSRF logouts, got %d", meRes.StatusCode)
+	}
+
+	// Same-origin Cookie logout with valid CSRF succeeds (200) and clears cookies.
+	validReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/logout", bytes.NewBufferString(`{}`))
+	validReq.Header.Set("Origin", srv.URL)
+	validReq.Header.Set("X-CSRF-Token", loginBody.CSRFToken)
+	for _, c := range cookies {
+		validReq.AddCookie(c)
+	}
+	validRes, err := http.DefaultClient.Do(validReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearedCookies := validRes.Cookies()
+	validRes.Body.Close()
+	if validRes.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on valid CSRF logout, got %d", validRes.StatusCode)
+	}
+	var clearedSess, clearedCSRF bool
+	for _, c := range clearedCookies {
+		if c.Name == pkgauth.DefaultSessionCookieName && c.MaxAge < 0 {
+			clearedSess = true
+		}
+		if c.Name == pkgauth.DefaultCSRFCookieName && c.MaxAge < 0 {
+			clearedCSRF = true
+		}
+	}
+	if !clearedSess || !clearedCSRF {
+		t.Fatalf("expected session and csrf cookies cleared on logout, got %+v", clearedCookies)
+	}
+
+	// Bearer-authenticated logout is unaffected by CSRF checks (no Origin / no X-CSRF-Token -> 200).
+	if st, raw := doReq(t, http.MethodPost, srv.URL+"/api/logout", loginBody.Token, map[string]any{}); st != http.StatusOK {
+		t.Fatalf("expected 200 on Bearer logout without CSRF, got %d %s", st, raw)
+	}
 }

@@ -153,7 +153,7 @@ func (s *Server) Handler() http.Handler {
 	r.Route("/api", func(apiRouter chi.Router) {
 		apiRouter.Get("/auth/providers", s.authProviders)
 		apiRouter.Post("/login", s.login)
-		apiRouter.Post("/logout", s.logout)
+		apiRouter.With(s.logoutAuthContext, csrfMW).Post("/logout", s.logout)
 		if s.authProvider != nil {
 			apiRouter.Route("/auth/"+s.authProvider.ID(), func(ar chi.Router) {
 				s.authProvider.RegisterRoutes(ar)
@@ -441,6 +441,27 @@ func (s *Server) allowsStatelessPrincipals() bool {
 		return sp.AllowStatelessPrincipals()
 	}
 	return false
+}
+
+func (s *Server) logoutAuthContext(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p, err := s.authenticateRequest(r); err == nil && p != nil {
+			r = r.WithContext(pkgauth.WithPrincipal(r.Context(), p))
+		} else if !hasBearerAuthHeader(r) && s.sessions != nil {
+			if _, ok := s.sessions.ReadSessionCookie(r); ok {
+				r = r.WithContext(pkgauth.WithPrincipal(r.Context(), &pkgauth.Principal{AuthMode: pkgauth.AuthModeCookie}))
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func hasBearerAuthHeader(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	return len(h) >= 7 && strings.EqualFold(h[:6], "bearer") && (h[6] == ' ' || h[6] == '\t')
 }
 
 func (s *Server) authenticateRequest(r *http.Request) (*pkgauth.Principal, error) {

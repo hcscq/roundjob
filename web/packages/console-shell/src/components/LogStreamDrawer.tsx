@@ -2,26 +2,46 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, Drawer, Segmented, Space, Tag, Typography, message } from 'antd';
 import { StopOutlined, RedoOutlined, ReloadOutlined } from '@ant-design/icons';
 import { ApiError, requestJSON, streamSSE } from '../api';
-import type { JobLogRecord, LogChunk } from '../types';
+import type { ExecutorInfo, JobLogRecord, LogChunk, PluginManifestResponse } from '../types';
 
 const { Text } = Typography;
 
 export interface LogStreamDrawerProps {
   log: JobLogRecord | null;
   open: boolean;
+  manifest?: PluginManifestResponse;
+  executors?: ExecutorInfo[];
   onClose: () => void;
   onRetried?: (newLog: JobLogRecord) => void;
   onChanged?: () => void;
 }
 
+function executorSupportsLogStream(
+  executorType: string | undefined,
+  executors?: ExecutorInfo[],
+): boolean {
+  const normalized = (executorType || 'xxl').trim() || 'xxl';
+  if (executors && executors.length > 0) {
+    const matched = executors.find((ex) => ex.type === normalized);
+    if (matched) {
+      return Boolean(matched.supportsLogStream);
+    }
+  }
+  return normalized === 'wsagent';
+}
+
 export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   log,
   open,
+  manifest,
+  executors,
   onClose,
   onRetried,
   onChanged,
 }) => {
-  const [mode, setMode] = useState<'sse' | 'pull'>('sse');
+  const executorList = executors ?? manifest?.executors;
+  const defaultMode: 'sse' | 'pull' = executorSupportsLogStream(log?.executorType, executorList) ? 'sse' : 'pull';
+  const [mode, setMode] = useState<'sse' | 'pull'>(defaultMode);
   const [lines, setLines] = useState<string[]>([]);
   const [statusLabel, setStatusLabel] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -31,9 +51,9 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
 
   useEffect(() => {
     if (log) {
-      setMode(log.executorType === 'wsagent' ? 'sse' : 'pull');
+      setMode(defaultMode);
     }
-  }, [log?.id, log?.executorType]);
+  }, [log?.id, defaultMode]);
 
   const stopStream = () => {
     abortRef.current?.abort();
