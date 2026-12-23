@@ -32,10 +32,11 @@ const (
 
 var appNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}$`)
 
-// NormalizeApp trims fields and checks the app name and address mode.
+// NormalizeApp trims fields and checks the app name, executor type, and address mode.
 func NormalizeApp(a *store.App) error {
 	a.AppName = strings.TrimSpace(a.AppName)
 	a.Title = strings.TrimSpace(a.Title)
+	a.ExecutorType = store.EffectiveExecutorType(strings.ToLower(strings.TrimSpace(a.ExecutorType)))
 	a.AddressList = strings.TrimSpace(a.AddressList)
 	if !appNameRe.MatchString(a.AppName) {
 		return fmt.Errorf("appName must match %s", appNameRe.String())
@@ -52,8 +53,12 @@ func NormalizeApp(a *store.App) error {
 			return fmt.Errorf("manual registration requires at least one address")
 		}
 		for _, addr := range addrs {
-			if err := ValidateAddress(addr); err != nil {
-				return err
+			if a.ExecutorType == "xxl" {
+				if err := ValidateAddress(addr); err != nil {
+					return err
+				}
+			} else if len(addr) > 512 || strings.ContainsAny(addr, " \t\r\n") {
+				return fmt.Errorf("invalid manual target %q", addr)
 			}
 		}
 		a.AddressList = strings.Join(addrs, ",")
@@ -64,8 +69,10 @@ func NormalizeApp(a *store.App) error {
 }
 
 // NormalizeJob trims fields, maps the ROUND alias, and checks cron plus strategies.
+// Empty ExecutorType is preserved so handlers/stores can inherit App.ExecutorType.
 func NormalizeJob(j *store.Job) error {
 	j.AppName = strings.TrimSpace(j.AppName)
+	j.ExecutorType = strings.ToLower(strings.TrimSpace(j.ExecutorType))
 	j.JobDesc = strings.TrimSpace(j.JobDesc)
 	j.Cron = strings.TrimSpace(j.Cron)
 	j.RouteStrategy = strings.ToUpper(strings.TrimSpace(j.RouteStrategy))

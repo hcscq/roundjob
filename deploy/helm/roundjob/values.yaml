@@ -2,7 +2,7 @@ replicaCount: 2
 
 image:
   repository: roundjob
-  tag: "0.1.0"
+  tag: "0.2.0"
   pullPolicy: IfNotPresent
 
 service:
@@ -34,6 +34,29 @@ config:
   adminUser: admin
   allowEmptyAccessToken: "false"
 
+  # Pluggable auth & security settings
+  publicBaseUrl: ""
+  authProvider: local
+  allowedOrigins: ""
+  csrfEnabled: "true"
+
+  # Generic OIDC auth provider settings (active when authProvider == "oidc")
+  oidc:
+    issuer: ""
+    clientId: ""
+    redirectUrl: ""
+    scopes: "openid,profile,email"
+    adminGroups: ""
+    defaultRole: PENDING
+    displayName: "Single Sign-On (OIDC)"
+
+  # Outbound WebSocket Agent plugin settings
+  wsagentEnabled: "true"
+  wsagentHeartbeatTTL: 45s
+  wsagentOrphanGrace: 60s
+  wsagentMaxLogBytes: "2097152"
+  wsagentLogRetentionDays: "14"
+
 # Required in production. Do not commit real values.
 # accessToken empty + allowEmptyAccessToken false makes the process refuse to start.
 secret:
@@ -42,6 +65,7 @@ secret:
   accessToken: ""
   sessionSecret: ""
   adminPassword: ""
+  oidcClientSecret: ""
 
 resources: {}
 

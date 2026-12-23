@@ -1,5 +1,7 @@
 /bin/
 /dist/
+**/node_modules/
+*.tsbuildinfo
 /data/
 *.exe
 *.out

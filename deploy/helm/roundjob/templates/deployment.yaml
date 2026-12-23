@@ -100,6 +100,54 @@ spec:
               value: {{ .Values.config.k8sInCluster | quote }}
             - name: ROUNDJOB_K8S_DEFAULT_CLUSTER
               value: {{ .Values.config.k8sDefaultCluster | quote }}
+            {{- if .Values.config.publicBaseUrl }}
+            - name: ROUNDJOB_PUBLIC_BASE_URL
+              value: {{ .Values.config.publicBaseUrl | quote }}
+            {{- end }}
+            - name: ROUNDJOB_AUTH_PROVIDER
+              value: {{ .Values.config.authProvider | default "local" | quote }}
+            {{- if .Values.config.allowedOrigins }}
+            - name: ROUNDJOB_ALLOWED_ORIGINS
+              value: {{ .Values.config.allowedOrigins | quote }}
+            {{- end }}
+            - name: ROUNDJOB_CSRF_ENABLED
+              value: {{ .Values.config.csrfEnabled | default "true" | quote }}
+            - name: ROUNDJOB_WSAGENT_ENABLED
+              value: {{ .Values.config.wsagentEnabled | default "true" | quote }}
+            - name: ROUNDJOB_WSAGENT_HEARTBEAT_TTL
+              value: {{ .Values.config.wsagentHeartbeatTTL | default "45s" | quote }}
+            - name: ROUNDJOB_WSAGENT_ORPHAN_GRACE
+              value: {{ .Values.config.wsagentOrphanGrace | default "60s" | quote }}
+            - name: ROUNDJOB_WSAGENT_MAX_LOG_BYTES
+              value: {{ .Values.config.wsagentMaxLogBytes | default "2097152" | quote }}
+            - name: ROUNDJOB_WSAGENT_LOG_RETENTION_DAYS
+              value: {{ .Values.config.wsagentLogRetentionDays | default "14" | quote }}
+            {{- if .Values.config.oidc.issuer }}
+            - name: ROUNDJOB_OIDC_ISSUER
+              value: {{ .Values.config.oidc.issuer | quote }}
+            - name: ROUNDJOB_OIDC_CLIENT_ID
+              value: {{ .Values.config.oidc.clientId | quote }}
+            - name: ROUNDJOB_OIDC_REDIRECT_URL
+              value: {{ .Values.config.oidc.redirectUrl | quote }}
+            - name: ROUNDJOB_OIDC_SCOPES
+              value: {{ .Values.config.oidc.scopes | default "openid,profile,email" | quote }}
+            - name: ROUNDJOB_OIDC_DEFAULT_ROLE
+              value: {{ .Values.config.oidc.defaultRole | default "PENDING" | quote }}
+            {{- if .Values.config.oidc.adminGroups }}
+            - name: ROUNDJOB_OIDC_ADMIN_GROUPS
+              value: {{ .Values.config.oidc.adminGroups | quote }}
+            {{- end }}
+            {{- if .Values.config.oidc.displayName }}
+            - name: ROUNDJOB_OIDC_DISPLAY_NAME
+              value: {{ .Values.config.oidc.displayName | quote }}
+            {{- end }}
+            - name: ROUNDJOB_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "roundjob.fullname" . }}
+                  key: oidcClientSecret
+                  optional: true
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -20,9 +20,18 @@ type Metrics struct {
 	TickDuration      prometheus.Histogram
 }
 
-// New registers the RoundJob collectors.
+// New registers the RoundJob collectors on a fresh private Prometheus registry.
 func New() *Metrics {
-	reg := prometheus.NewRegistry()
+	return NewWithRegistry(nil)
+}
+
+// NewWithRegistry registers RoundJob collectors onto reg (or creates a new registry when nil).
+func NewWithRegistry(reg *prometheus.Registry) *Metrics {
+	ownsReg := false
+	if reg == nil {
+		reg = prometheus.NewRegistry()
+		ownsReg = true
+	}
 	m := &Metrics{
 		Registry: reg,
 		TriggerTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -60,7 +69,7 @@ func New() *Metrics {
 			Buckets: prometheus.DefBuckets,
 		}),
 	}
-	reg.MustRegister(
+	collectors := []prometheus.Collector{
 		m.TriggerTotal,
 		m.TriggerFailures,
 		m.LockConflicts,
@@ -69,9 +78,22 @@ func New() *Metrics {
 		m.CallbackTotal,
 		m.TriggerDuration,
 		m.TickDuration,
-		prometheus.NewGoCollector(),
-		prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
-	)
+	}
+	if ownsReg {
+		collectors = append(collectors,
+			prometheus.NewGoCollector(),
+			prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
+		)
+	}
+	for _, c := range collectors {
+		if err := reg.Register(c); err != nil {
+			if are, ok := err.(prometheus.AlreadyRegisteredError); ok {
+				_ = are
+				continue
+			}
+			panic(err)
+		}
+	}
 	return m
 }
 

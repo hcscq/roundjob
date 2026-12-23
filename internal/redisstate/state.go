@@ -4,6 +4,8 @@ package redisstate
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"sort"
 	"strconv"
@@ -17,6 +19,9 @@ func InstKey(app, addr string) string { return "registry:inst:" + app + ":" + ad
 func AppKey(app string) string        { return "registry:" + app }
 func LockKey(jobID, fireMs int64) string {
 	return fmt.Sprintf("lock:trigger:%d:%d", jobID, fireMs)
+}
+func ConcurrencyLockKey(jobID int64) string {
+	return fmt.Sprintf("lock:concurrency:%d", jobID)
 }
 func AppRouteKey(app string) string { return "route:app:" + app + ":rr" }
 func JobRouteKey(jobID int64) string {
@@ -143,6 +148,37 @@ func (s *State) TryLock(ctx context.Context, jobID, fireTimeMs int64, ttl time.D
 		ttl = 60 * time.Second
 	}
 	return s.rdb.SetNX(ctx, LockKey(jobID, fireTimeMs), "1", ttl).Result()
+}
+
+var concurrencyUnlockScript = redis.NewScript(`
+if redis.call("get", KEYS[1]) == ARGV[1] then
+	return redis.call("del", KEYS[1])
+end
+return 0
+`)
+
+// AcquireJobConcurrencyLock acquires a short-TTL mutex around CountActiveJobLogs + InsertLog.
+func (s *State) AcquireJobConcurrencyLock(ctx context.Context, jobID int64, ttl time.Duration) (string, bool, error) {
+	if ttl <= 0 {
+		ttl = 5 * time.Second
+	}
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	token := hex.EncodeToString(b[:])
+	ok, err := s.rdb.SetNX(ctx, ConcurrencyLockKey(jobID), token, ttl).Result()
+	return token, ok, err
+}
+
+// ReleaseJobConcurrencyLock releases the mutex only if still owned by token.
+func (s *State) ReleaseJobConcurrencyLock(ctx context.Context, jobID int64, token string) error {
+	if token == "" {
+		return nil
+	}
+	err := concurrencyUnlockScript.Run(ctx, s.rdb, []string{ConcurrencyLockKey(jobID)}, token).Err()
+	if err == redis.Nil {
+		return nil
+	}
+	return err
 }
 
 // Incr atomically increments a route cursor. The first call returns 1.

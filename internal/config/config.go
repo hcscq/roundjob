@@ -39,6 +39,9 @@ type Config struct {
 	K8sDefaultCluster     string
 	K8sNamespaceAllowlist string
 	InstanceID            string
+	PublicBaseURL         string
+	AllowedOrigins        []string
+	CSRFEnabled           bool
 }
 
 // Load reads ROUNDJOB_* variables. Missing optional values receive development defaults.
@@ -73,6 +76,15 @@ func Load() Config {
 		K8sDefaultCluster:     getenv("ROUNDJOB_K8S_DEFAULT_CLUSTER", "default"),
 		K8sNamespaceAllowlist: os.Getenv("ROUNDJOB_K8S_NAMESPACE_ALLOWLIST"),
 		InstanceID:            getenv("ROUNDJOB_INSTANCE_ID", fmt.Sprintf("%s-%d", host, os.Getpid())),
+		PublicBaseURL:         strings.TrimSpace(os.Getenv("ROUNDJOB_PUBLIC_BASE_URL")),
+		CSRFEnabled:           getenvBool("ROUNDJOB_CSRF_ENABLED", true),
+	}
+	if rawOrigins := strings.TrimSpace(os.Getenv("ROUNDJOB_ALLOWED_ORIGINS")); rawOrigins != "" {
+		for _, part := range strings.Split(rawOrigins, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				c.AllowedOrigins = append(c.AllowedOrigins, p)
+			}
+		}
 	}
 	c.XXLPrefix = normalizePrefix(c.XXLPrefix)
 	c.TriggerPath = normalizePath(c.TriggerPath)

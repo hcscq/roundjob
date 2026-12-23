@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -197,11 +198,25 @@ func TestConsoleProtocolCallbackAndMenus(t *testing.T) {
 		t.Fatalf("k8s trigger %d %s", status, raw)
 	}
 
-	js, err := web.FS.ReadFile("app.js")
-	if err != nil {
-		t.Fatal(err)
+	indexHTML, err := web.FS.ReadFile("index.html")
+	if err != nil || !bytes.Contains(indexHTML, []byte(`<div id="root">`)) {
+		t.Fatalf("embedded index.html missing root mount: err=%v body=%s", err, indexHTML)
 	}
-	text := string(js)
+	var jsText strings.Builder
+	if err := fs.WalkDir(web.FS, ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(p, ".js") {
+			return walkErr
+		}
+		b, rErr := web.FS.ReadFile(p)
+		if rErr != nil {
+			return rErr
+		}
+		jsText.Write(b)
+		return nil
+	}); err != nil {
+		t.Fatalf("walk embedded js: %v", err)
+	}
+	text := jsText.String()
 	if !strings.Contains(text, "执行器任务") || !strings.Contains(text, "集群 CronJob") {
 		t.Fatal("console is missing the two top-level menus")
 	}

@@ -4,8 +4,12 @@ package mem
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,33 +18,42 @@ import (
 
 // Store is safe for concurrent schedulers.
 type Store struct {
-	mu          sync.Mutex
-	users       map[string]store.User
-	perms       map[string]map[string]bool
-	apps        map[string]store.App
-	jobs        map[int64]store.Job
-	logs        map[int64]store.JobLog
-	logKey      map[string]int64
-	clusters    map[int64]store.Cluster
-	clusterName map[string]int64
-	nextUser    int64
-	nextApp     int64
-	nextJob     int64
-	nextLog     int64
-	nextCluster int64
+	mu                sync.Mutex
+	users             map[string]store.User
+	extUsers          map[string]store.User
+	perms             map[string]map[string]bool
+	apps              map[string]store.App
+	jobs              map[int64]store.Job
+	logs              map[int64]store.JobLog
+	logKey            map[string]int64
+	clusters          map[int64]store.Cluster
+	clusterName       map[string]int64
+	grants            map[int64]store.UserGrant
+	audits            []store.AuditLog
+	appliedMigrations map[string]bool
+	nextUser          int64
+	nextApp           int64
+	nextJob           int64
+	nextLog           int64
+	nextCluster       int64
+	nextGrant         int64
+	nextAudit         int64
 }
 
 // New returns an empty store seeded with the MVP role table.
 func New() *Store {
 	s := &Store{
-		users:       map[string]store.User{},
-		perms:       map[string]map[string]bool{},
-		apps:        map[string]store.App{},
-		jobs:        map[int64]store.Job{},
-		logs:        map[int64]store.JobLog{},
-		logKey:      map[string]int64{},
-		clusters:    map[int64]store.Cluster{},
-		clusterName: map[string]int64{},
+		users:             map[string]store.User{},
+		extUsers:          map[string]store.User{},
+		perms:             map[string]map[string]bool{},
+		apps:              map[string]store.App{},
+		jobs:              map[int64]store.Job{},
+		logs:              map[int64]store.JobLog{},
+		logKey:            map[string]int64{},
+		clusters:          map[int64]store.Cluster{},
+		clusterName:       map[string]int64{},
+		grants:            map[int64]store.UserGrant{},
+		appliedMigrations: map[string]bool{},
 	}
 	s.grant("ADMIN", "*")
 	for _, p := range []string{"job:read", "job:write", "job:trigger", "k8s:read", "k8s:write"} {
@@ -59,7 +72,33 @@ func (s *Store) grant(role, perm string) {
 }
 
 func (s *Store) Migrate(context.Context) error { return nil }
-func (s *Store) Ping(context.Context) error    { return nil }
+
+func (s *Store) MigratePlugins(_ context.Context, migrations []store.PluginMigration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range migrations {
+		if m.PluginID == "" || m.Version == "" {
+			return fmt.Errorf("plugin migration requires non-empty pluginId and version")
+		}
+		key := fmt.Sprintf("plugin:%s:%s", m.PluginID, m.Version)
+		s.appliedMigrations[key] = true
+	}
+	return nil
+}
+
+// AppliedMigrations returns sorted applied migration keys for verification in tests.
+func (s *Store) AppliedMigrations() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.appliedMigrations))
+	for k := range s.appliedMigrations {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Store) Ping(context.Context) error { return nil }
 
 func (s *Store) CountUsers(context.Context) (int, error) {
 	s.mu.Lock()
@@ -74,8 +113,17 @@ func (s *Store) CreateUser(_ context.Context, username, passwordHash, role strin
 		return store.ErrConflict
 	}
 	s.nextUser++
-	now := time.Now()
-	s.users[username] = store.User{ID: s.nextUser, Username: username, PasswordHash: passwordHash, Role: role, CreatedAt: now, UpdatedAt: now}
+	now := time.Now().UTC()
+	s.users[username] = store.User{
+		ID:           s.nextUser,
+		Username:     username,
+		PasswordHash: passwordHash,
+		Role:         role,
+		Provider:     "local",
+		IsActive:     true,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
 	return nil
 }
 
@@ -87,6 +135,145 @@ func (s *Store) GetUser(_ context.Context, username string) (store.User, error) 
 		return store.User{}, store.ErrNotFound
 	}
 	return u, nil
+}
+
+func (s *Store) GetUserByID(_ context.Context, id int64) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range s.users {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	for _, u := range s.extUsers {
+		if u.ID == id {
+			return u, nil
+		}
+	}
+	return store.User{}, store.ErrNotFound
+}
+
+func (s *Store) GetUserByIdentity(_ context.Context, provider, subject string) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := strings.TrimSpace(provider)
+	if p == "" {
+		p = "local"
+	}
+	sub := strings.TrimSpace(subject)
+	if p == "local" {
+		u, ok := s.users[sub]
+		if !ok {
+			return store.User{}, store.ErrNotFound
+		}
+		return u, nil
+	}
+	u, ok := s.extUsers[p+":"+sub]
+	if !ok {
+		return store.User{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+func (s *Store) ListUsers(context.Context) ([]store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.User, 0, len(s.users)+len(s.extUsers))
+	for _, u := range s.users {
+		out = append(out, u)
+	}
+	for _, u := range s.extUsers {
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *Store) UpdateUserRoleAndStatus(_ context.Context, id int64, role string, isActive bool) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	normRole := strings.ToUpper(strings.TrimSpace(role))
+	switch normRole {
+	case "ADMIN", "OPERATOR", "VIEWER", "PENDING":
+	default:
+		return store.User{}, fmt.Errorf("invalid role %q", role)
+	}
+	now := time.Now().UTC()
+	for k, u := range s.users {
+		if u.ID == id {
+			u.Role = normRole
+			u.IsActive = isActive
+			u.UpdatedAt = now
+			s.users[k] = u
+			return u, nil
+		}
+	}
+	for k, u := range s.extUsers {
+		if u.ID == id {
+			u.Role = normRole
+			u.IsActive = isActive
+			u.UpdatedAt = now
+			s.extUsers[k] = u
+			return u, nil
+		}
+	}
+	return store.User{}, store.ErrNotFound
+}
+
+func (s *Store) UpsertExternalUser(_ context.Context, provider, externalSub, username, displayName, defaultRole string) (store.User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := strings.TrimSpace(provider)
+	sub := strings.TrimSpace(externalSub)
+	if p == "" || sub == "" {
+		return store.User{}, fmt.Errorf("provider and externalSub are required")
+	}
+	key := p + ":" + sub
+	now := time.Now().UTC()
+	if existing, ok := s.extUsers[key]; ok {
+		existing.DisplayName = displayName
+		existing.UpdatedAt = now
+		s.extUsers[key] = existing
+		return existing, nil
+	}
+	role := strings.ToUpper(strings.TrimSpace(defaultRole))
+	if role == "" {
+		role = "PENDING"
+	}
+	cand := strings.TrimSpace(username)
+	if cand == "" {
+		cand = key
+	}
+	if s.usernameExistsLocked(cand) {
+		sum := sha256.Sum256([]byte(key))
+		cand = cand + "_" + hex.EncodeToString(sum[:4])
+	}
+	s.nextUser++
+	u := store.User{
+		ID:              s.nextUser,
+		Username:        cand,
+		Role:            role,
+		Provider:        p,
+		ExternalSubject: sub,
+		DisplayName:     displayName,
+		IsActive:        true,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	s.extUsers[key] = u
+	return u, nil
+}
+
+func (s *Store) usernameExistsLocked(username string) bool {
+	if _, ok := s.users[username]; ok {
+		return true
+	}
+	for _, u := range s.extUsers {
+		if u.Username == username {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) HasPermission(_ context.Context, role, permission string) (bool, error) {
@@ -103,8 +290,9 @@ func (s *Store) CreateApp(_ context.Context, a store.App) (store.App, error) {
 		return store.App{}, store.ErrConflict
 	}
 	s.nextApp++
-	now := time.Now()
+	now := time.Now().UTC()
 	a.ID = s.nextApp
+	a.ExecutorType = store.EffectiveExecutorType(a.ExecutorType)
 	a.CreatedAt, a.UpdatedAt = now, now
 	s.apps[a.AppName] = a
 	return a, nil
@@ -118,8 +306,9 @@ func (s *Store) UpdateApp(_ context.Context, a store.App) (store.App, error) {
 		return store.App{}, store.ErrNotFound
 	}
 	a.ID = cur.ID
+	a.ExecutorType = store.EffectiveExecutorType(a.ExecutorType)
 	a.CreatedAt = cur.CreatedAt
-	a.UpdatedAt = time.Now()
+	a.UpdatedAt = time.Now().UTC()
 	s.apps[a.AppName] = a
 	return a, nil
 }
@@ -168,12 +357,24 @@ func (s *Store) ListApps(context.Context) ([]store.App, error) {
 func (s *Store) CreateJob(_ context.Context, j store.Job) (store.Job, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.apps[j.AppName]; !ok {
+	app, ok := s.apps[j.AppName]
+	if !ok {
 		return store.Job{}, store.ErrNotFound
 	}
 	s.nextJob++
-	now := time.Now()
+	now := time.Now().UTC()
 	j.ID = s.nextJob
+	if strings.TrimSpace(j.ExecutorType) == "" {
+		j.ExecutorType = store.EffectiveExecutorType(app.ExecutorType)
+	} else {
+		j.ExecutorType = store.EffectiveExecutorType(j.ExecutorType)
+	}
+	if len(j.ParamsSchema) == 0 {
+		j.ParamsSchema = json.RawMessage(`{}`)
+	}
+	if len(j.PolicyJSON) == 0 {
+		j.PolicyJSON = json.RawMessage(`{}`)
+	}
 	j.CreatedAt, j.UpdatedAt = now, now
 	s.jobs[j.ID] = j
 	return j, nil
@@ -186,11 +387,23 @@ func (s *Store) UpdateJob(_ context.Context, j store.Job) (store.Job, error) {
 	if !ok {
 		return store.Job{}, store.ErrNotFound
 	}
-	if _, ok := s.apps[j.AppName]; !ok {
+	app, ok := s.apps[j.AppName]
+	if !ok {
 		return store.Job{}, store.ErrNotFound
 	}
+	if strings.TrimSpace(j.ExecutorType) == "" {
+		j.ExecutorType = store.EffectiveExecutorType(app.ExecutorType)
+	} else {
+		j.ExecutorType = store.EffectiveExecutorType(j.ExecutorType)
+	}
+	if len(j.ParamsSchema) == 0 {
+		j.ParamsSchema = json.RawMessage(`{}`)
+	}
+	if len(j.PolicyJSON) == 0 {
+		j.PolicyJSON = json.RawMessage(`{}`)
+	}
 	j.CreatedAt = cur.CreatedAt
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = time.Now().UTC()
 	s.jobs[j.ID] = j
 	return j, nil
 }
@@ -249,7 +462,7 @@ func (s *Store) SetJobEnabled(_ context.Context, id int64, enabled bool) error {
 		return store.ErrNotFound
 	}
 	j.Enabled = enabled
-	j.UpdatedAt = time.Now()
+	j.UpdatedAt = time.Now().UTC()
 	s.jobs[id] = j
 	return nil
 }
@@ -262,8 +475,12 @@ func (s *Store) InsertLog(_ context.Context, l store.JobLog) (store.JobLog, erro
 		return store.JobLog{}, store.ErrConflict
 	}
 	s.nextLog++
-	now := time.Now()
+	now := time.Now().UTC()
 	l.ID = s.nextLog
+	l.ExecutorType = store.EffectiveExecutorType(l.ExecutorType)
+	if strings.TrimSpace(l.TriggeredBy) == "" {
+		l.TriggeredBy = "scheduler"
+	}
 	if l.CreatedAt.IsZero() {
 		l.CreatedAt = now
 	}
@@ -363,6 +580,217 @@ func (s *Store) MarkTimeouts(_ context.Context, now, staleBefore time.Time) (int
 	return handleN, staleN, nil
 }
 
+func (s *Store) CountActiveJobLogs(_ context.Context, jobID int64) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, l := range s.logs {
+		if l.JobID == jobID && l.HandleCode == 0 && (l.TriggerCode == 0 || l.TriggerCode == 200) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (s *Store) ListActiveLogsByExecutorType(_ context.Context, executorType string) ([]store.JobLog, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	et := store.EffectiveExecutorType(executorType)
+	var out []store.JobLog
+	for _, l := range s.logs {
+		if store.EffectiveExecutorType(l.ExecutorType) == et && l.TriggerCode == 200 && l.HandleCode == 0 {
+			out = append(out, l)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > 1000 {
+		out = out[:1000]
+	}
+	return out, nil
+}
+
+func (s *Store) CreateGrant(_ context.Context, g store.UserGrant) (store.UserGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextGrant++
+	now := time.Now().UTC()
+	if strings.TrimSpace(g.Provider) == "" {
+		g.Provider = "local"
+	}
+	if strings.TrimSpace(g.PluginID) == "" {
+		g.PluginID = "*"
+	}
+	if strings.TrimSpace(g.AppPattern) == "" {
+		g.AppPattern = "*"
+	}
+	if strings.TrimSpace(g.JobPattern) == "" {
+		g.JobPattern = "*"
+	}
+	if len(g.Actions) == 0 {
+		g.Actions = json.RawMessage(`[]`)
+	}
+	if len(g.ParamBoundsJSON) == 0 {
+		g.ParamBoundsJSON = json.RawMessage(`{}`)
+	}
+	g.ID = s.nextGrant
+	g.CreatedAt, g.UpdatedAt = now, now
+	s.grants[g.ID] = g
+	return g, nil
+}
+
+func (s *Store) UpdateGrant(_ context.Context, g store.UserGrant) (store.UserGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.grants[g.ID]
+	if !ok {
+		return store.UserGrant{}, store.ErrNotFound
+	}
+	if strings.TrimSpace(g.Provider) == "" {
+		g.Provider = "local"
+	}
+	if strings.TrimSpace(g.PluginID) == "" {
+		g.PluginID = "*"
+	}
+	if strings.TrimSpace(g.AppPattern) == "" {
+		g.AppPattern = "*"
+	}
+	if strings.TrimSpace(g.JobPattern) == "" {
+		g.JobPattern = "*"
+	}
+	if len(g.Actions) == 0 {
+		g.Actions = json.RawMessage(`[]`)
+	}
+	if len(g.ParamBoundsJSON) == 0 {
+		g.ParamBoundsJSON = json.RawMessage(`{}`)
+	}
+	g.CreatedBy = cur.CreatedBy
+	g.CreatedAt = cur.CreatedAt
+	g.UpdatedAt = time.Now().UTC()
+	s.grants[g.ID] = g
+	return g, nil
+}
+
+func (s *Store) DeleteGrant(_ context.Context, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.grants[id]; !ok {
+		return store.ErrNotFound
+	}
+	delete(s.grants, id)
+	return nil
+}
+
+func (s *Store) GetGrant(_ context.Context, id int64) (store.UserGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok := s.grants[id]
+	if !ok {
+		return store.UserGrant{}, store.ErrNotFound
+	}
+	return g, nil
+}
+
+func (s *Store) ListGrants(_ context.Context, provider, subject string) ([]store.UserGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []store.UserGrant{}
+	for _, g := range s.grants {
+		if provider != "" && g.Provider != provider {
+			continue
+		}
+		if subject != "" && g.Subject != subject {
+			continue
+		}
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (s *Store) ListActiveGrantsForPrincipal(_ context.Context, provider, subject string, nowUTC time.Time) ([]store.UserGrant, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := strings.TrimSpace(provider)
+	if p == "" {
+		p = "local"
+	}
+	sub := strings.TrimSpace(subject)
+	out := []store.UserGrant{}
+	for _, g := range s.grants {
+		if !g.Enabled || g.Provider != p || g.Subject != sub {
+			continue
+		}
+		if g.ExpiresAt != nil && !g.ExpiresAt.UTC().After(nowUTC.UTC()) {
+			continue
+		}
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (s *Store) InsertAuditLog(_ context.Context, a store.AuditLog) (store.AuditLog, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextAudit++
+	a.ID = s.nextAudit
+	if a.OccurredAt.IsZero() {
+		a.OccurredAt = time.Now().UTC()
+	} else {
+		a.OccurredAt = a.OccurredAt.UTC()
+	}
+	if a.Outcome == "" {
+		a.Outcome = "SUCCESS"
+	}
+	s.audits = append(s.audits, a)
+	return a, nil
+}
+
+func (s *Store) ListAuditLogs(_ context.Context, f store.AuditFilter) ([]store.AuditLog, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var filtered []store.AuditLog
+	for i := len(s.audits) - 1; i >= 0; i-- {
+		a := s.audits[i]
+		if f.ActorSubject != "" && a.ActorSubject != f.ActorSubject {
+			continue
+		}
+		if f.Action != "" && a.Action != f.Action {
+			continue
+		}
+		if f.ResourceType != "" && a.ResourceType != f.ResourceType {
+			continue
+		}
+		if f.AppName != "" && a.AppName != f.AppName {
+			continue
+		}
+		if f.Outcome != "" && a.Outcome != f.Outcome {
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	page := f.Page
+	if page < 1 {
+		page = 1
+	}
+	size := f.PageSize
+	if size < 1 {
+		size = 20
+	}
+	if size > 100 {
+		size = 100
+	}
+	start := (page - 1) * size
+	if start >= len(filtered) {
+		return []store.AuditLog{}, len(filtered), nil
+	}
+	end := start + size
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	return filtered[start:end], len(filtered), nil
+}
+
 func (s *Store) Stats(_ context.Context, since time.Time) (store.Stats, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -391,7 +819,7 @@ func (s *Store) CreateCluster(_ context.Context, c store.Cluster) (store.Cluster
 		return store.Cluster{}, store.ErrConflict
 	}
 	s.nextCluster++
-	now := time.Now()
+	now := time.Now().UTC()
 	c.ID = s.nextCluster
 	c.CreatedAt, c.UpdatedAt = now, now
 	s.clusters[c.ID] = c
@@ -411,7 +839,7 @@ func (s *Store) UpdateCluster(_ context.Context, c store.Cluster) (store.Cluster
 	}
 	delete(s.clusterName, cur.Name)
 	c.CreatedAt = cur.CreatedAt
-	c.UpdatedAt = time.Now()
+	c.UpdatedAt = time.Now().UTC()
 	s.clusters[c.ID] = c
 	s.clusterName[c.Name] = c.ID
 	return c, nil

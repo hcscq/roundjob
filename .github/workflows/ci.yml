@@ -1,4 +1,4 @@
-name: test
+name: ci
 on:
   push:
   pull_request:
@@ -7,7 +7,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
-      - run: go test ./...
+      - name: Build web console workspace
+        run: |
+          cd web
+          npm install
+          npm run typecheck
+          npm run build
+      - name: Build custom-distro web extension
+        run: |
+          cd examples/custom-distro/web
+          npm install
+          npm run build
+      - name: Verify Go core and built-in plugins
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          go build ./cmd/scheduler ./cmd/stub-executor ./cmd/ws-agent
+      - name: Verify zero-fork custom-distro example
+        run: |
+          cd examples/custom-distro
+          go vet ./...
+          go test -race -count=1 ./...
+          go build -o /tmp/custom-distro .

@@ -1,19 +1,19 @@
 # RoundJob
 
-RoundJob 是一个用 Go 编写的调度控制台，兼容 XXL-JOB 执行器的 HTTP 协议。每个副本无状态，权威数据在 PostgreSQL 和 Redis。同一执行器（AppName）下的任务可以用 `APP_ROUND` 共用一个轮询游标。Kubernetes CronJob 是另一套管理面，只负责查看、暂停、恢复、改 spec，以及按模板创建一个 Job。
+RoundJob 是一个用 Go 编写的**开源分布式轮询调度内核 + 编译期可插拔框架**（`v0.2.0`）。核心保持无状态多副本水平扩展，权威数据持久化在 PostgreSQL 与 Redis。官方标准发行版（`cmd/scheduler`）内置兼容 XXL-JOB 协议的 `xxl` 执行器插件、`wsagent` 跨网段出向 WebSocket Agent 插件以及独立的 Kubernetes `k8s` CronJob 管理面；同时通过 `pkg/app`、`pkg/plugin`、`pkg/auth`、`pkg/schema`、`pkg/wsagent` 暴露稳定 Go SDK，允许下游团队零 Fork 编译组装为单一可执行文件。
 
 协议按公开 HTTP 契约实现。本仓库不包含 xxl-job-core，也没有从 xxl-job-admin 或其它 GPL 调度器派生源码。许可证是 Apache-2.0。
 
 ## 能力
 
-- 执行器注册、TTL 过期、回调、手动触发、启停、调度日志
-- 路由：`APP_ROUND`、`JOB_ROUND`（兼容名称 `ROUND`）、`RANDOM`、`FAILOVER`
-- 集群防重：Redis `SET NX` 锁，加上 `(job_id, trigger_time)` 唯一索引。不依赖选主
-- 控制台两个顶级菜单：「执行器任务」和「集群 CronJob」
-- OpenAPI：`/openapi.json`、`/openapi.yaml`
-- Prometheus 指标与 JSON 日志
-- `docker compose` 启动 PostgreSQL、Redis 和两个调度副本
-- Helm 多副本，配置走环境变量
+- **开源可插拔 Go 框架**：提供 `pkg/app`（`app.New` / `WithPlugin` / `WithAuthProvider` / `WithWebFS`）、正交可组合接口 `pkg/plugin`（支持 `DependencyProvider` 拓扑启停与 sibling `Service` 共享）、可插拔认证 `pkg/auth`（内置 `local` 与通用 `oidc`，支持 Cookie + CSRF + CORS 防护）；零 Fork 示例见 [examples/custom-distro](examples/custom-distro/main.go)
+- **标准分布式轮询调度**：支持执行器注册、TTL 过期、回调、手动触发、重跑/终止与调度日志；支持 `APP_ROUND`（同 App 共用轮询游标）、`JOB_ROUND`（兼容 `ROUND`）、`RANDOM`、`FAILOVER` 路由
+- **集群防重与并发控制**：Redis `SET NX` 槽锁 + PostgreSQL `job_logs (job_id, trigger_time_ms)` 唯一索引双层防重，无选主单点；支持 `policyJson.maxConcurrency` 在 Redis 互斥锁保护下的并发派发控制
+- **多副本 NAT 穿透 Outbound WebSocket Agent（`plugins/wsagent` + `pkg/wsagent` + `cmd/ws-agent`）**：内网/边缘节点出向建连，基于 Redis 节点所有权 CAS + Pub/Sub 实现跨 Pod 派发、`LogID` 精确 Kill、自定义 RPC（`SendRPC`）、实时 SSE 日志流、单次体积上限与保留期清理，以及失联节点孤儿任务自动收割
+- **细粒度动态授权、参数 Schema 与操作审计**：基于 `pkg/schema` 实现任务参数 JSON Schema 前端渲染 + 后端强校验与 `ParamBounds` 边界防绕过守卫（支持白名单/数值/时间窗口约束）；`user_grants` 支持多 Provider 作用域隔离，所有关键变更与执行写入 `audit_logs`
+- **Kubernetes CronJob 管理面（`plugins/k8s`）**：独立菜单与 API（`/k8s/*`），只负责查看、暂停、恢复、改 spec 与按模板触发创建 Job，不自算 cron
+- **可插拔 React 控制台（`web/`）**：`web/packages/console-shell`（`@roundjob/console-shell`）与 `web/apps/console` 默认构建产物通过 `embed.FS` 内嵌单二进制，可经 `/api/plugins/manifest` 动态呈现插件菜单、Schema 表单与能力开关
+- **可观测与交付**：OpenAPI（`/openapi.json`、`/openapi.yaml`）、Prometheus 指标（`/metrics`）、JSON 日志、`docker compose` 双副本部署与 Helm Chart
 
 不做工作流 / DAG、多租户计费，也不把 CronJob 和执行器任务合成一种调度。
 
@@ -56,17 +56,20 @@ xxl.job.accessToken=roundjob-dev-token
 xxl.job.executor.appname=sample-executor
 ```
 
-## 架构与协议
+## 架构、插件与协议
 
-- [架构](docs/architecture.md)：状态放在哪里、两道防重、路由键、指标
+- [架构](docs/architecture.md)：分层架构、无状态多副本存储模型、并发守卫与 WSAgent 跨 Pod 路由
+- [插件与自定义发行版指南](docs/plugins.md)：`pkg/plugin`、`pkg/auth`、`@roundjob/console-shell` 与 `WithWebFS` 单二进制组装
+- [自定义发行版示例](examples/custom-distro/main.go)：零 Fork 引入 RoundJob 并组装自定义 Go 插件 + AuthProvider + React 页面
 - [协议](docs/protocol.md)：路径、`logDateTim` / `logDateTime`、`/run` 与 `/trigger`
 - [配置](docs/config.md)：全部 `ROUNDJOB_*` 环境变量
 
-Redis 键：
+核心 Redis 键：
 
 - `registry:{appName}` 与 `registry:inst:{app}:{addr}`（带 TTL）
-- `lock:trigger:{jobId}:{fireTimeMs}`
+- `lock:trigger:{jobId}:{fireTimeMs}`、`lock:concurrency:{jobId}`
 - `route:app:{appName}:rr`、`route:job:{jobId}:rr`
+- `wsagent:node:{nodeId}:owner`、`wsagent:pod:{podId}:cmd`、`wsagent:logstream:{logId}`
 
 Cron 是带秒的 Quartz 表达式，星期 `1=周日`。限制星期时日字段写 `?`。Kubernetes CronJob 的 schedule 是 5 段，两边的解析器不共用。
 
@@ -117,24 +120,26 @@ export ROUNDJOB_ADMIN_PASSWORD=admin
 go run ./cmd/scheduler
 ```
 
-模式表在 `internal/store/pg/sql/001_init.sql`，启动时迁移。`migrations/001_init.sql` 指向同一文件。
+模式表位于 `internal/store/pg/sql/001_init.sql` 与增量迁移 `002_authz_schema_audit.sql`（启动时在 `pg_advisory_lock` 下幂等执行，并与 `migrations/` 保持同步）。插件迁移以 `plugin:{id}:{version}` 独立记录。
 
 ## English
 
-RoundJob is a stateless Go admin that speaks the public XXL-JOB executor HTTP contract. PostgreSQL holds apps, jobs, dispatch logs, a small RBAC schema, and Kubernetes connection references. Redis holds the executor registry with TTL, the `lock:trigger:{jobId}:{fireTimeMs}` slot lock, and the round-robin cursors. Every replica runs the API, the XXL protocol, the scheduler tick, and the CronJob management plane. There is no leader election.
+RoundJob (`v0.2.0`) is an open-source stateless distributed polling scheduler and compile-time pluggable Go framework. PostgreSQL holds apps, jobs (`executor_type`, `params_schema`, `policy_json`), dispatch logs, multi-provider users, fine-grained `user_grants` (with `ParamBounds`), `audit_logs`, Kubernetes connection references, and plugin-prefixed tables (`p_{id}_*`). Redis holds the XXL executor registry with TTL, trigger slot and concurrency locks, round-robin cursors, and multi-replica Outbound WebSocket Agent (`wsagent`) ownership + Pub/Sub RPC/SSE log-stream channels. Every replica runs the HTTP/SSE API, plugin endpoints, scheduler tick, and CronJob control plane without leader election.
+
+Downstream teams can assemble zero-fork single binaries by importing `pkg/app`, `pkg/plugin`, `pkg/auth`, `pkg/schema`, and `pkg/wsagent`, optionally plugging in custom Go executors, OIDC/SSO authenticators, and React extension pages wrapped with `@roundjob/console-shell` via `app.WithWebFS(...)` (see [docs/plugins.md](docs/plugins.md) and [examples/custom-distro](examples/custom-distro/main.go)).
 
 `APP_ROUND` increments `route:app:{appName}:rr`, so jobs that share an AppName spread across sorted live addresses. `JOB_ROUND` keeps a per-job cursor. `FAILOVER` heartbeats with `/beat` in address order. `BUSYOVER` is not implemented. Expired registry keys are not routed to.
 
-The default executor trigger path is `/run`. Verify `/run` versus `/trigger` for the xxl-job-core version you run, and set `ROUNDJOB_EXECUTOR_TRIGGER_PATH` if needed. Callbacks and log fetches use the historical field `logDateTim`. Trigger bodies use `logDateTime`.
+The default XXL executor trigger path is `/run`. Verify `/run` versus `/trigger` for the xxl-job-core version you run, and set `ROUNDJOB_EXECUTOR_TRIGGER_PATH` if needed. Callbacks and log fetches use the historical field `logDateTim`. Trigger bodies use `logDateTime`.
 
 Production refuses to start with an empty access token unless `ROUNDJOB_ALLOW_EMPTY_ACCESS_TOKEN=true`. Secrets never go into Postgres: kubeconfig is a file path or the in-cluster service account.
 
 ```bash
 docker compose -f deploy/docker-compose.yml up --build
-go test ./...
+go test -race ./...
 ```
 
-Console: <http://127.0.0.1:8080/> and the second replica on port 8081. Dev login `admin` / `admin`. Token in compose: `roundjob-dev-token`. OpenAPI: `/openapi.json`. Metrics: `/metrics`.
+Console: <http://127.0.0.1:8080/> and the second replica on port 8081. Dev login `admin` / `admin`. Token in compose: `roundjob-dev-token`. OpenAPI: `/openapi.json`. Metrics: `/metrics`. Plugin manifest: `/api/plugins/manifest`.
 
 ## License
 

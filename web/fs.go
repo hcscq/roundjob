@@ -1,9 +1,21 @@
-// Package web embeds the console assets.
+// Package web embeds the compiled console assets from web/dist.
 package web
 
-import "embed"
+import (
+	"embed"
+	"io/fs"
+)
 
-// FS holds the console files served by the scheduler.
-//
-//go:embed index.html app.css app.js
-var FS embed.FS
+//go:embed all:dist
+var rawFS embed.FS
+
+// FS holds the console static files served by the scheduler.
+var FS fs.ReadFileFS = mustSub(rawFS, "dist")
+
+func mustSub(parent fs.FS, dir string) fs.ReadFileFS {
+	sub, err := fs.Sub(parent, dir)
+	if err != nil {
+		panic(err)
+	}
+	return sub.(fs.ReadFileFS)
+}

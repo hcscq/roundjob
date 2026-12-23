@@ -16,6 +16,7 @@ import (
 	"github.com/roundjob/roundjob/internal/redisstate"
 	"github.com/roundjob/roundjob/internal/store"
 	"github.com/roundjob/roundjob/internal/store/mem"
+	"github.com/roundjob/roundjob/pkg/plugin"
 )
 
 type fakeExec struct {
@@ -273,5 +274,249 @@ func TestCallbackUpdatesHandle(t *testing.T) {
 	}
 	if got.HandleCode != 200 || got.HandleMsg != "done" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+type mockExecutorPlugin struct {
+	mu      sync.Mutex
+	targets []plugin.TargetInstance
+	reqs    []plugin.TargetRequest
+	runs    []plugin.DispatchRequest
+	kills   []plugin.KillRequest
+}
+
+func (m *mockExecutorPlugin) ExecutorType() string { return "mock" }
+
+func (m *mockExecutorPlugin) ResolveTargets(_ context.Context, req plugin.TargetRequest) ([]plugin.TargetInstance, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reqs = append(m.reqs, req)
+	return append([]plugin.TargetInstance(nil), m.targets...), nil
+}
+
+func (m *mockExecutorPlugin) Beat(context.Context, string) error { return nil }
+
+func (m *mockExecutorPlugin) Dispatch(_ context.Context, req plugin.DispatchRequest) (plugin.DispatchResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs = append(m.runs, req)
+	return plugin.DispatchResult{Code: 200, Message: "dispatched:" + req.Target}, nil
+}
+
+func (m *mockExecutorPlugin) Kill(_ context.Context, req plugin.KillRequest) (plugin.KillResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.kills = append(m.kills, req)
+	return plugin.KillResult{Code: 200, Message: "killed"}, nil
+}
+
+func (m *mockExecutorPlugin) FetchLog(_ context.Context, req plugin.LogRequest) (plugin.LogChunk, error) {
+	return plugin.LogChunk{FromLineNum: req.FromLineNum, ToLineNum: 3, LogContent: "mock log output", IsEnd: true}, nil
+}
+
+func TestMultiExecutorDispatchAndTargetRequest(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	st := redisstate.New(rdb, time.Minute)
+	repo := mem.New()
+	met := metrics.New()
+	reg := plugin.NewExecutorRegistry()
+	mockExec := &mockExecutorPlugin{
+		targets: []plugin.TargetInstance{
+			{Address: "node-b", TTLSeconds: 30},
+			{Address: "node-a", TTLSeconds: 30},
+		},
+	}
+	if err := reg.Register("mock-plugin", mockExec); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("xxl", &legacyXXLExecutor{exec: &fakeExec{fail: map[string]bool{}}, dir: st}); err != nil {
+		t.Fatal(err)
+	}
+
+	sched := New(Options{
+		Repo: repo, Locks: st, Cursors: st, Executors: reg,
+		Metrics: met, Location: time.UTC, LockTTL: time.Minute, InstanceID: "multi-test",
+	})
+	ctx := context.Background()
+	if _, err := repo.CreateApp(ctx, store.App{AppName: "edge-app", Title: "Edge", ExecutorType: "mock", AddressType: 0}); err != nil {
+		t.Fatal(err)
+	}
+	j, err := repo.CreateJob(ctx, store.Job{
+		AppName: "edge-app", ExecutorType: "mock", JobDesc: "edge-task", Cron: "0 0 * * * ?",
+		RouteStrategy: job.RouteAppRound, BlockStrategy: job.BlockSerial, ExecutorHandler: "syncHandler",
+		ExecutorParam: `{"region":"us"}`, GlueType: job.GlueBean, MisfireStrategy: job.MisfireDoNothing, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	override := `{"region":"eu"}`
+	res, err := sched.Trigger(ctx, j.ID, &override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Log.TriggerCode != 200 || res.Log.ExecutorAddress != "node-a" || res.Log.ExecutorType != "mock" {
+		t.Fatalf("unexpected fire result: %+v", res.Log)
+	}
+	if len(mockExec.reqs) != 1 || mockExec.reqs[0].Job == nil || mockExec.reqs[0].Job.ExecutorHandler != "syncHandler" || mockExec.reqs[0].EffectiveParams != override {
+		t.Fatalf("TargetRequest missing context: %+v", mockExec.reqs)
+	}
+	if len(mockExec.runs) != 1 || mockExec.runs[0].LogID != res.Log.ID || mockExec.runs[0].Params != override {
+		t.Fatalf("DispatchRequest mismatch: %+v", mockExec.runs)
+	}
+
+	chunk, err := sched.FetchLog(ctx, res.Log.ID, 1)
+	if err != nil || chunk.LogContent != "mock log output" || !chunk.IsEnd {
+		t.Fatalf("FetchLog mismatch: %+v %v", chunk, err)
+	}
+
+	code, msg, err := sched.Kill(ctx, res.Log.ID)
+	if err != nil || code != 200 || msg != "killed" {
+		t.Fatalf("Kill mismatch: %d %s %v", code, msg, err)
+	}
+	if len(mockExec.kills) != 1 || mockExec.kills[0].LogID != res.Log.ID || mockExec.kills[0].Target != "node-a" {
+		t.Fatalf("KillRequest mismatch: %+v", mockExec.kills)
+	}
+
+	if err := sched.ReportExecutionResult(ctx, plugin.ExecutionResult{
+		LogID: res.Log.ID, HandleCode: 200, HandleMsg: "finished cleanly", FinishedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := repo.GetLog(ctx, res.Log.ID)
+	if err != nil || updated.HandleCode != 200 || updated.HandleMsg != "finished cleanly" {
+		t.Fatalf("ReportExecutionResult mismatch: %+v %v", updated, err)
+	}
+}
+
+func TestJobPolicyMaxConcurrency(t *testing.T) {
+	sched, repo, _, st := harness(t, nil)
+	ctx := context.Background()
+	if _, err := repo.CreateApp(ctx, store.App{AppName: "billing", Title: "Billing", AddressType: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	j, err := repo.CreateJob(ctx, store.Job{
+		AppName: "billing", JobDesc: "limited", Cron: "0 0 * * * ?",
+		RouteStrategy: job.RouteRandom, BlockStrategy: job.BlockSerial,
+		ExecutorHandler: "demo", GlueType: job.GlueBean, MisfireStrategy: job.MisfireDoNothing,
+		PolicyJSON: []byte(`{"maxConcurrency":1}`), Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := sched.Trigger(ctx, j.ID, nil)
+	if err != nil || first.Skipped {
+		t.Fatalf("expected first trigger to succeed, got %+v err=%v", first, err)
+	}
+	second, err := sched.Trigger(ctx, j.ID, nil)
+	if err != nil || !second.Skipped || second.Reason != "concurrency_limit" {
+		t.Fatalf("expected second trigger skipped for concurrency_limit, got %+v err=%v", second, err)
+	}
+
+	if err := sched.ReportExecutionResult(ctx, plugin.ExecutionResult{
+		LogID: first.Log.ID, HandleCode: 200, HandleMsg: "done", FinishedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	third, err := sched.Trigger(ctx, j.ID, nil)
+	if err != nil || third.Skipped {
+		t.Fatalf("expected third trigger to succeed after handle completion, got %+v err=%v", third, err)
+	}
+}
+
+type slowConcurrencyExec struct {
+	mu   sync.Mutex
+	runs int
+	wait time.Duration
+}
+
+func (s *slowConcurrencyExec) Beat(context.Context, string) error { return nil }
+func (s *slowConcurrencyExec) Run(_ context.Context, _ string, _ xxl.TriggerParam) (int, string, error) {
+	s.mu.Lock()
+	s.runs++
+	s.mu.Unlock()
+	time.Sleep(s.wait)
+	return xxl.CodeSuccess, "ok", nil
+}
+func (s *slowConcurrencyExec) Kill(context.Context, string, int64) (int, string, error) {
+	return xxl.CodeSuccess, "", nil
+}
+func (s *slowConcurrencyExec) FetchLog(context.Context, string, xxl.LogParam) (xxl.LogResult, error) {
+	return xxl.LogResult{IsEnd: true}, nil
+}
+
+func TestJobPolicyMaxConcurrencyRace(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	st := redisstate.New(rdb, time.Minute)
+	repo := mem.New()
+	ex := &slowConcurrencyExec{wait: 80 * time.Millisecond}
+	sched := New(Options{
+		Repo: repo, Locks: st, Cursors: st, Directory: st, Exec: ex,
+		Metrics: metrics.New(), Location: time.UTC, LockTTL: time.Minute, InstanceID: "race-test",
+	})
+
+	ctx := context.Background()
+	if _, err := repo.CreateApp(ctx, store.App{AppName: "billing", Title: "Billing", AddressType: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Register(ctx, "billing", "http://10.0.0.1:9999/", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	j, err := repo.CreateJob(ctx, store.Job{
+		AppName: "billing", JobDesc: "race-limited", Cron: "0 0 * * * ?",
+		RouteStrategy: job.RouteRandom, BlockStrategy: job.BlockSerial,
+		ExecutorHandler: "demo", GlueType: job.GlueBean, MisfireStrategy: job.MisfireDoNothing,
+		PolicyJSON: []byte(`{"maxConcurrency":1}`), Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 10
+	start := make(chan struct{})
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	results := make([]FireResult, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx], errs[idx] = sched.Fire(ctx, j, base.Add(time.Duration(idx)*time.Second), false, nil)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	dispatched := 0
+	skipped := 0
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			t.Fatalf("goroutine %d err: %v", i, errs[i])
+		}
+		if results[i].Skipped {
+			if results[i].Reason != "concurrency_limit" {
+				t.Fatalf("goroutine %d unexpected skip reason: %q", i, results[i].Reason)
+			}
+			skipped++
+		} else {
+			dispatched++
+		}
+	}
+	ex.mu.Lock()
+	runs := ex.runs
+	ex.mu.Unlock()
+	if runs != 1 || dispatched != 1 || skipped != n-1 {
+		t.Fatalf("TOCTOU race: runs=%d dispatched=%d skipped=%d", runs, dispatched, skipped)
 	}
 }
