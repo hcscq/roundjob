@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AutoComplete,
   Button,
+  Col,
+  Collapse,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Switch,
@@ -18,7 +21,7 @@ import {
 import { PlayCircleOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
 import { SchemaForm } from '../components/SchemaForm';
-import { TAG_NO_MARGIN, formatDateTime, validateJSONObjectText } from '../utils';
+import { TAG_NO_MARGIN, formatDateTime, formatJSONText, validateJSONObjectText } from '../utils';
 import type {
   AppRecord,
   JobLogRecord,
@@ -36,6 +39,10 @@ const CRON_PRESETS = [
   { label: '每天0点', expr: '0 0 0 * * ?' },
 ];
 
+function isNonEmptyObject(obj?: object | null): boolean {
+  return Boolean(obj && typeof obj === 'object' && Object.keys(obj).length > 0);
+}
+
 export const JobsPage: React.FC<{
   manifest: PluginManifestResponse;
   onTriggered?: (log: JobLogRecord) => void;
@@ -52,6 +59,7 @@ export const JobsPage: React.FC<{
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<JobRecord | null>(null);
   const [saving, setSaving] = useState(false);
+  const [advancedKeys, setAdvancedKeys] = useState<string[]>([]);
   const [form] = Form.useForm();
   const [nextTimes, setNextTimes] = useState<string[]>([]);
   const watchExecType = Form.useWatch('executorType', form);
@@ -141,6 +149,7 @@ export const JobsPage: React.FC<{
   const openCreate = () => {
     setEditing(null);
     setNextTimes([]);
+    setAdvancedKeys([]);
     form.resetFields();
     form.setFieldsValue({
       appName: apps[0]?.appName || '',
@@ -162,12 +171,39 @@ export const JobsPage: React.FC<{
   const openEdit = (j: JobRecord) => {
     setEditing(j);
     setNextTimes([]);
+    setAdvancedKeys(isNonEmptyObject(j.policyJson) || isNonEmptyObject(j.paramsSchema) ? ['advanced'] : []);
     form.setFieldsValue({
       ...j,
       paramsSchemaText: j.paramsSchema ? JSON.stringify(j.paramsSchema, null, 2) : '{}',
       policyJsonText: j.policyJson ? JSON.stringify(j.policyJson, null, 2) : '{}',
     });
     setEditOpen(true);
+  };
+
+  const formatFieldJSON = (fieldName: 'executorParam' | 'policyJsonText' | 'paramsSchemaText') => {
+    const raw = String(form.getFieldValue(fieldName) || '');
+    const { formatted, ok } = formatJSONText(raw);
+    if (!ok) {
+      message.warning('当前内容不是合法 JSON，请检查语法后再格式化');
+      return;
+    }
+    form.setFieldValue(fieldName, formatted);
+  };
+
+  const applyPolicyPreset = (patch: Record<string, unknown>) => {
+    const raw = String(form.getFieldValue('policyJsonText') || '').trim();
+    let base: Record<string, unknown> = {};
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          base = parsed as Record<string, unknown>;
+        }
+      } catch {
+        base = {};
+      }
+    }
+    form.setFieldValue('policyJsonText', JSON.stringify({ ...base, ...patch }, null, 2));
   };
 
   const previewCron = async (overrideExpr?: string) => {
@@ -376,8 +412,9 @@ export const JobsPage: React.FC<{
       />
 
       <Modal
-        width={680}
+        width={760}
         open={editOpen}
+        maskClosable={false}
         title={editing ? `编辑任务 #${editing.id}` : '新建调度任务'}
         confirmLoading={saving}
         onCancel={() => setEditOpen(false)}
@@ -385,33 +422,46 @@ export const JobsPage: React.FC<{
         destroyOnClose
       >
         <Form form={form} layout="vertical">
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="appName" label="AppName" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Select
-                options={apps.map((a) => ({ label: `${a.appName} (${a.executorType || 'xxl'})`, value: a.appName }))}
-                onChange={(val) => {
-                  const found = apps.find((a) => a.appName === val);
-                  if (found && !editing) {
-                    form.setFieldValue('executorType', found.executorType || 'xxl');
-                  }
-                }}
-              />
-            </Form.Item>
-            <Form.Item name="executorType" label="执行器类型" style={{ width: 160 }}>
-              <Select options={execOptions} />
-            </Form.Item>
-          </Space>
+          <Row gutter={12}>
+            <Col xs={24} sm={15}>
+              <Form.Item name="appName" label="AppName" rules={[{ required: true }]}>
+                <Select
+                  options={apps.map((a) => ({ label: `${a.appName} (${a.executorType || 'xxl'})`, value: a.appName }))}
+                  onChange={(val) => {
+                    const found = apps.find((a) => a.appName === val);
+                    if (found && !editing) {
+                      form.setFieldValue('executorType', found.executorType || 'xxl');
+                    }
+                  }}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={9}>
+              <Form.Item name="executorType" label="执行器类型">
+                <Select options={execOptions} />
+              </Form.Item>
+            </Col>
+          </Row>
+
           <Form.Item name="jobDesc" label="任务描述" rules={[{ required: true }]}>
-            <Input />
+            <Input placeholder="例如：每日数据汇总任务" />
           </Form.Item>
-          <Space style={{ display: 'flex', alignItems: 'flex-end' }} size="middle">
-            <Form.Item name="cron" label="Cron (Quartz 含秒)" rules={[{ required: true }]} style={{ flex: 1, marginBottom: 8 }}>
-              <Input />
-            </Form.Item>
-            <Form.Item label=" " style={{ marginBottom: 8 }}>
-              <Button onClick={() => void previewCron()}>预览触发</Button>
-            </Form.Item>
-          </Space>
+
+          <Row gutter={12} align="bottom">
+            <Col xs={17} sm={19}>
+              <Form.Item name="cron" label="Cron (Quartz 含秒)" rules={[{ required: true }]} style={{ marginBottom: 8 }}>
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={7} sm={5}>
+              <Form.Item label=" " style={{ marginBottom: 8 }}>
+                <Button block onClick={() => void previewCron()}>
+                  预览触发
+                </Button>
+              </Form.Item>
+            </Col>
+          </Row>
+
           <Space size={6} wrap style={{ marginBottom: 12 }}>
             <Text type="secondary" style={{ fontSize: 12 }}>
               常用预设:
@@ -430,69 +480,141 @@ export const JobsPage: React.FC<{
             ))}
           </Space>
           {nextTimes.length > 0 && (
-            <div style={{ marginBottom: 12 }}>
+            <div
+              style={{
+                marginBottom: 12,
+                padding: '6px 10px',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+              }}
+            >
               <Text type="secondary" style={{ fontSize: 12 }}>
                 接下来触发: {nextTimes.map((t) => formatDateTime(t)).join(' | ')}
               </Text>
             </div>
           )}
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="executorHandler" label="Handler" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <AutoComplete
-                options={handlerOptions}
-                filterOption={(inputValue, option) =>
-                  String(option?.value || '')
-                    .toLowerCase()
-                    .includes(inputValue.toLowerCase())
-                }
-                onSelect={handleSelectCatalogHandler}
-                placeholder="输入或从任务契约目录选择 Handler"
-              />
-            </Form.Item>
-            <Form.Item name="routeStrategy" label="路由策略" style={{ width: 160 }}>
-              <Select
-                options={[
-                  { label: 'APP_ROUND', value: 'APP_ROUND' },
-                  { label: 'JOB_ROUND', value: 'JOB_ROUND' },
-                  { label: 'RANDOM', value: 'RANDOM' },
-                  { label: 'FAILOVER', value: 'FAILOVER' },
-                ]}
-              />
-            </Form.Item>
-            <Form.Item name="executorTimeout" label="超时(秒)" style={{ width: 110 }}>
-              <InputNumber min={0} style={{ width: '100%' }} />
-            </Form.Item>
-          </Space>
-          <Form.Item name="executorParam" label="默认任务参数">
-            <Input.TextArea rows={2} style={{ fontFamily: 'monospace' }} />
+
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="executorHandler" label="Handler" rules={[{ required: true }]}>
+                <AutoComplete
+                  options={handlerOptions}
+                  filterOption={(inputValue, option) =>
+                    String(option?.value || '')
+                      .toLowerCase()
+                      .includes(inputValue.toLowerCase())
+                  }
+                  onSelect={handleSelectCatalogHandler}
+                  placeholder="输入或从任务契约目录选择 Handler"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Form.Item name="routeStrategy" label="路由策略">
+                <Select
+                  options={[
+                    { label: 'APP_ROUND', value: 'APP_ROUND' },
+                    { label: 'JOB_ROUND', value: 'JOB_ROUND' },
+                    { label: 'RANDOM', value: 'RANDOM' },
+                    { label: 'FAILOVER', value: 'FAILOVER' },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={12} sm={6}>
+              <Form.Item name="executorTimeout" label="超时(秒)">
+                <InputNumber min={0} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Form.Item
+            name="executorParam"
+            label={
+              <Space size={8}>
+                <span>默认任务参数</span>
+                <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => formatFieldJSON('executorParam')}>
+                  格式化 JSON
+                </Button>
+              </Space>
+            }
+          >
+            <Input.TextArea rows={3} placeholder='{"region":"ap","days":3}' style={{ fontFamily: 'monospace' }} />
           </Form.Item>
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item
-              name="policyJsonText"
-              label="Policy JSON"
-              style={{ flex: 1 }}
-              rules={[{ validator: validateJSONObjectText }]}
-            >
-              <Input.TextArea rows={2} placeholder='{"maxConcurrency":1}' style={{ fontFamily: 'monospace' }} />
-            </Form.Item>
-            <Form.Item
-              name="paramsSchemaText"
-              label="Params Schema JSON"
-              style={{ flex: 1 }}
-              rules={[{ validator: validateJSONObjectText }]}
-            >
-              <Input.TextArea rows={2} placeholder="{}" style={{ fontFamily: 'monospace' }} />
-            </Form.Item>
-          </Space>
-          <Form.Item name="enabled" label="启用调度" valuePropName="checked">
-            <Switch />
+
+          <Collapse
+            size="small"
+            style={{ marginBottom: 16 }}
+            activeKey={advancedKeys}
+            onChange={(keys) => setAdvancedKeys(Array.isArray(keys) ? keys.map(String) : [String(keys)])}
+            items={[
+              {
+                key: 'advanced',
+                label: '高级配置：调度策略与参数契约 (Policy / Params Schema)',
+                children: (
+                  <>
+                    <Form.Item
+                      name="policyJsonText"
+                      label={
+                        <Space size={8}>
+                          <span>Policy JSON</span>
+                          <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => formatFieldJSON('policyJsonText')}>
+                            格式化
+                          </Button>
+                        </Space>
+                      }
+                      extra={
+                        <Space size={6} wrap style={{ marginTop: 4 }}>
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            支持字段: maxConcurrency / pinnedNodeId / requiredNodeTags / pluginPolicy · 预设:
+                          </Text>
+                          <Tag style={{ ...TAG_NO_MARGIN, cursor: 'pointer' }} onClick={() => applyPolicyPreset({ maxConcurrency: 1 })}>
+                            单并发
+                          </Tag>
+                          <Tag style={{ ...TAG_NO_MARGIN, cursor: 'pointer' }} onClick={() => applyPolicyPreset({ pinnedNodeId: 'node-id' })}>
+                            固定节点
+                          </Tag>
+                          <Tag style={{ ...TAG_NO_MARGIN, cursor: 'pointer' }} onClick={() => applyPolicyPreset({ requiredNodeTags: ['tag'] })}>
+                            按标签路由
+                          </Tag>
+                        </Space>
+                      }
+                      rules={[{ validator: validateJSONObjectText }]}
+                    >
+                      <Input.TextArea rows={3} placeholder='{"maxConcurrency":1,"pinnedNodeId":"node-id"}' style={{ fontFamily: 'monospace' }} />
+                    </Form.Item>
+                    <Form.Item
+                      name="paramsSchemaText"
+                      style={{ marginBottom: 0 }}
+                      label={
+                        <Space size={8}>
+                          <span>Params Schema JSON</span>
+                          <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => formatFieldJSON('paramsSchemaText')}>
+                            格式化
+                          </Button>
+                        </Space>
+                      }
+                      rules={[{ validator: validateJSONObjectText }]}
+                    >
+                      <Input.TextArea rows={5} placeholder="{}" style={{ fontFamily: 'monospace' }} />
+                    </Form.Item>
+                  </>
+                ),
+              },
+            ]}
+          />
+
+          <Form.Item name="enabled" label="启用调度" valuePropName="checked" style={{ marginBottom: 0 }}>
+            <Switch checkedChildren="启用（自动调度）" unCheckedChildren="停用（仅手动触发）" />
           </Form.Item>
         </Form>
       </Modal>
 
       <Modal
-        width={620}
+        width={680}
         open={triggerOpen}
+        maskClosable={false}
         title={triggerSpec ? `触发任务 #${triggerSpec.jobId} (${triggerSpec.executorHandler})` : '触发任务'}
         onCancel={() => setTriggerOpen(false)}
         okText="立即触发"
@@ -501,14 +623,38 @@ export const JobsPage: React.FC<{
         destroyOnClose
       >
         {triggerSpec && (
-          <SchemaForm
-            schema={triggerSpec.paramsSchema}
-            bounds={triggerSpec.paramBounds}
-            supportsParams={triggerSpec.capabilities?.supportsParams ?? true}
-            supportsDryRun={triggerSpec.capabilities?.supportsDryRun ?? true}
-            value={triggerParam}
-            onChange={setTriggerParam}
-          />
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <div
+              style={{
+                padding: '8px 12px',
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: 6,
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 8,
+                alignItems: 'center',
+              }}
+            >
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                AppName: <strong>{triggerSpec.appName}</strong>
+              </Text>
+              <Tag color="blue" style={TAG_NO_MARGIN}>
+                {triggerSpec.executorType || 'xxl'}
+              </Tag>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                Handler: <code>{triggerSpec.executorHandler}</code>
+              </Text>
+            </div>
+            <SchemaForm
+              schema={triggerSpec.paramsSchema}
+              bounds={triggerSpec.paramBounds}
+              supportsParams={triggerSpec.capabilities?.supportsParams ?? true}
+              supportsDryRun={triggerSpec.capabilities?.supportsDryRun ?? true}
+              value={triggerParam}
+              onChange={setTriggerParam}
+            />
+          </Space>
         )}
       </Modal>
     </Space>

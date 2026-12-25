@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert,
   Button,
+  Col,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Switch,
@@ -213,7 +215,9 @@ export const K8sPage: React.FC<{ mode: 'clusters' | 'cronjobs'; manifest: Plugin
           ]}
         />
         <Modal
+          width={560}
           open={clusterModal}
+          maskClosable={false}
           title={editingCluster ? `编辑连接: ${editingCluster.name}` : '新建集群连接'}
           confirmLoading={savingCluster}
           onCancel={() => setClusterModal(false)}
@@ -221,12 +225,18 @@ export const K8sPage: React.FC<{ mode: 'clusters' | 'cronjobs'; manifest: Plugin
           destroyOnClose
         >
           <Form form={clusterForm} layout="vertical">
-            <Form.Item name="name" label="名称 (DNS label)" rules={[{ required: true }]}>
-              <Input disabled={Boolean(editingCluster)} placeholder="prod-cluster" />
-            </Form.Item>
-            <Form.Item name="inCluster" label="使用 In-Cluster 服务账号" valuePropName="checked">
-              <Switch />
-            </Form.Item>
+            <Row gutter={12}>
+              <Col xs={24} sm={14}>
+                <Form.Item name="name" label="名称 (DNS label)" rules={[{ required: true }]}>
+                  <Input disabled={Boolean(editingCluster)} placeholder="prod-cluster" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} sm={10}>
+                <Form.Item name="inCluster" label="使用 In-Cluster 服务账号" valuePropName="checked">
+                  <Switch checkedChildren="InCluster" unCheckedChildren="Kubeconfig" />
+                </Form.Item>
+              </Col>
+            </Row>
             <Form.Item
               name="kubeconfigPath"
               label="Kubeconfig 文件路径"
@@ -234,7 +244,7 @@ export const K8sPage: React.FC<{ mode: 'clusters' | 'cronjobs'; manifest: Plugin
             >
               <Input disabled={Boolean(watchInCluster)} placeholder="/var/run/roundjob/kubeconfig" />
             </Form.Item>
-            <Form.Item name="namespaceAllowlist" label="命名空间白名单 (逗号分隔，* 表示全部)">
+            <Form.Item name="namespaceAllowlist" label="命名空间白名单 (逗号分隔，* 表示全部)" style={{ marginBottom: 0 }}>
               <Input placeholder="default,jobs" />
             </Form.Item>
           </Form>
@@ -418,7 +428,9 @@ export const K8sPage: React.FC<{ mode: 'clusters' | 'cronjobs'; manifest: Plugin
       />
 
       <Modal
+        width={560}
         open={cjModal}
+        maskClosable={false}
         title={editingCJ ? `修改 CronJob: ${editingCJ.namespace}/${editingCJ.name}` : '修改 CronJob'}
         confirmLoading={savingCJ}
         onCancel={() => setCjModal(false)}
@@ -426,18 +438,24 @@ export const K8sPage: React.FC<{ mode: 'clusters' | 'cronjobs'; manifest: Plugin
         destroyOnClose
       >
         <Form form={cjForm} layout="vertical">
-          <Form.Item name="schedule" label="Schedule (5 段 Cron)" rules={[{ required: true }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="concurrencyPolicy" label="ConcurrencyPolicy">
-            <Select
-              options={[
-                { label: 'Allow', value: 'Allow' },
-                { label: 'Forbid', value: 'Forbid' },
-                { label: 'Replace', value: 'Replace' },
-              ]}
-            />
-          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="schedule" label="Schedule (5 段 Cron)" rules={[{ required: true }]} style={{ marginBottom: 0 }}>
+                <Input placeholder="0 19 * * *" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="concurrencyPolicy" label="ConcurrencyPolicy" style={{ marginBottom: 0 }}>
+                <Select
+                  options={[
+                    { label: 'Allow (允许并发)', value: 'Allow' },
+                    { label: 'Forbid (禁止并发，跳过新触发)', value: 'Forbid' },
+                    { label: 'Replace (替换旧 Job)', value: 'Replace' },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
         </Form>
       </Modal>
     </Space>

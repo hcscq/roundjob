@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AutoComplete,
   Button,
+  Col,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Switch,
@@ -17,7 +19,7 @@ import {
 } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
-import { TAG_NO_MARGIN, formatDateTime, validateJSONObjectText } from '../utils';
+import { TAG_NO_MARGIN, formatDateTime, formatJSONText, validateJSONObjectText } from '../utils';
 import type { PluginManifestResponse, UserGrantRecord } from '../types';
 
 const { Text } = Typography;
@@ -254,8 +256,9 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
       />
 
       <Modal
-        width={640}
+        width={700}
         open={modalOpen}
+        maskClosable={false}
         title={editing ? `编辑授权 #${editing.id}` : '新增动态授权'}
         confirmLoading={saving}
         onCancel={() => setModalOpen(false)}
@@ -263,25 +266,35 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
         destroyOnClose
       >
         <Form form={form} layout="vertical">
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="provider" label="Provider" rules={[{ required: true }]} style={{ width: 140 }}>
-              <Input placeholder={defaultProvider} />
-            </Form.Item>
-            <Form.Item name="subject" label="Subject / 用户名" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Input placeholder="alice" />
-            </Form.Item>
-          </Space>
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="pluginId" label="PluginID" style={{ flex: 1 }}>
-              <AutoComplete options={pluginOptions} placeholder="*" />
-            </Form.Item>
-            <Form.Item name="appPattern" label="App Pattern" style={{ flex: 1 }}>
-              <Input placeholder="*" />
-            </Form.Item>
-            <Form.Item name="jobPattern" label="Job Pattern" style={{ flex: 1 }}>
-              <Input placeholder="*" />
-            </Form.Item>
-          </Space>
+          <Row gutter={12}>
+            <Col xs={24} sm={8}>
+              <Form.Item name="provider" label="Provider" rules={[{ required: true }]}>
+                <Input placeholder={defaultProvider} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={16}>
+              <Form.Item name="subject" label="Subject / 用户名" rules={[{ required: true }]}>
+                <Input placeholder="alice" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={12}>
+            <Col xs={24} sm={8}>
+              <Form.Item name="pluginId" label="PluginID">
+                <AutoComplete options={pluginOptions} placeholder="*" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="appPattern" label="App Pattern">
+                <Input placeholder="*" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="jobPattern" label="Job Pattern">
+                <Input placeholder="*" />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item name="actions" label="Actions" rules={[{ required: true }]}>
             <Select
               mode="tags"
@@ -297,7 +310,36 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
           </Form.Item>
           <Form.Item
             name="paramBoundsText"
-            label="ParamBounds JSON"
+            label={
+              <Space size={8}>
+                <span>ParamBounds JSON</span>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() => {
+                    const { formatted, ok } = formatJSONText(String(form.getFieldValue('paramBoundsText') || ''));
+                    if (ok) form.setFieldValue('paramBoundsText', formatted);
+                    else message.warning('当前 ParamBounds 不是合法 JSON');
+                  }}
+                >
+                  格式化
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0, height: 'auto' }}
+                  onClick={() =>
+                    form.setFieldValue(
+                      'paramBoundsText',
+                      JSON.stringify({ allowedValues: { region: ['ap', 'us'] }, maxTimeWindowDays: 7 }, null, 2),
+                    )
+                  }
+                >
+                  填入示例模板
+                </Button>
+              </Space>
+            }
             rules={[{ validator: validateJSONObjectText }]}
           >
             <Input.TextArea
@@ -306,15 +348,19 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
               placeholder='{"allowedValues":{"region":["ap","us"]},"maxTimeWindowDays":7}'
             />
           </Form.Item>
-          <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="expiresAtText" label="过期时间 (RFC3339 可选)" style={{ flex: 1 }}>
-              <Input placeholder="2027-01-01T00:00:00Z" />
-            </Form.Item>
-            <Form.Item name="enabled" label="启用" valuePropName="checked">
-              <Switch />
-            </Form.Item>
-          </Space>
-          <Form.Item name="note" label="备注">
+          <Row gutter={12}>
+            <Col xs={24} sm={16}>
+              <Form.Item name="expiresAtText" label="过期时间 (RFC3339 可选)">
+                <Input placeholder="2027-01-01T00:00:00Z" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={8}>
+              <Form.Item name="enabled" label="启用" valuePropName="checked">
+                <Switch checkedChildren="启用" unCheckedChildren="停用" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="note" label="备注" style={{ marginBottom: 0 }}>
             <Input />
           </Form.Item>
         </Form>

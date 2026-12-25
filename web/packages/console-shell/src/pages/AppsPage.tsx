@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
+  Col,
   Drawer,
   Form,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Table,
@@ -239,7 +241,9 @@ export const AppsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ manif
       />
 
       <Modal
+        width={580}
         open={modalOpen}
+        maskClosable={false}
         title={editing ? `编辑执行器: ${editing.appName}` : '新建执行器'}
         confirmLoading={saving}
         onCancel={() => setModalOpen(false)}
@@ -247,27 +251,44 @@ export const AppsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ manif
         destroyOnClose
       >
         <Form form={form} layout="vertical">
-          <Form.Item name="appName" label="AppName" rules={[{ required: true, message: '请输入 AppName' }]}>
-            <Input disabled={Boolean(editing)} placeholder="billing-service" />
-          </Form.Item>
-          <Form.Item name="title" label="名称" rules={[{ required: true, message: '请输入执行器名称' }]}>
-            <Input placeholder="计费执行器" />
-          </Form.Item>
-          <Form.Item name="executorType" label="默认执行器类型" rules={[{ required: true }]}>
-            <Select options={execOptions} />
-          </Form.Item>
-          <Form.Item name="addressType" label="注册方式" rules={[{ required: true }]}>
-            <Select
-              options={[
-                { label: '0 - 自动注册 (Redis / WSAgent)', value: 0 },
-                { label: '1 - 手动地址列表', value: 1 },
-              ]}
-            />
-          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="appName" label="AppName" rules={[{ required: true, message: '请输入 AppName' }]}>
+                <Input disabled={Boolean(editing)} placeholder="billing-service" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="title" label="名称" rules={[{ required: true, message: '请输入执行器名称' }]}>
+                <Input placeholder="计费执行器" />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={12}>
+            <Col xs={24} sm={10}>
+              <Form.Item name="executorType" label="默认执行器类型" rules={[{ required: true }]}>
+                <Select options={execOptions} />
+              </Form.Item>
+            </Col>
+            <Col xs={16} sm={9}>
+              <Form.Item name="addressType" label="注册方式" rules={[{ required: true }]}>
+                <Select
+                  options={[
+                    { label: '0 - 自动注册 (Redis / WSAgent)', value: 0 },
+                    { label: '1 - 手动地址列表', value: 1 },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={8} sm={5}>
+              <Form.Item name="sortOrder" label="排序">
+                <InputNumber style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
           <Form.Item
             name="addressList"
             label="手动地址列表 (逗号分隔)"
-            extra={watchAddressType === 1 ? '手动模式下必填，多个地址以英文逗号分隔' : '自动注册模式下无需填写'}
+            extra={watchAddressType === 1 ? '手动模式下必填，多个地址以英文逗号分隔' : '自动注册模式下由节点心跳自动上报，无需手填'}
             rules={
               watchAddressType === 1
                 ? [{ required: true, message: '手动注册模式请填写至少一个执行器地址' }]
@@ -279,9 +300,6 @@ export const AppsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ manif
               disabled={watchAddressType !== 1}
               placeholder="http://10.0.0.1:9999/,http://10.0.0.2:9999/"
             />
-          </Form.Item>
-          <Form.Item name="sortOrder" label="排序">
-            <InputNumber style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>

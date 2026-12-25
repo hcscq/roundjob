@@ -109,8 +109,8 @@ func TestValidateParamsAntiBypassAndCapabilities(t *testing.T) {
 }
 
 func TestParseJobPolicy(t *testing.T) {
-	p, err := schema.ParseJobPolicy([]byte(`{"maxConcurrency":2}`))
-	if err != nil || p.MaxConcurrency != 2 {
+	p, err := schema.ParseJobPolicy([]byte(`{"maxConcurrency":2,"pinnedNodeId":" node-a ","requiredNodeTags":["v6"],"pluginPolicy":{"preferredZone":"az1"}}`))
+	if err != nil || p.MaxConcurrency != 2 || p.PinnedNodeID != "node-a" || len(p.RequiredNodeTags) != 1 || p.RequiredNodeTags[0] != "v6" || p.PluginPolicy["preferredZone"] != "az1" {
 		t.Fatalf("unexpected policy: %+v err=%v", p, err)
 	}
 	if _, err := schema.ParseJobPolicy([]byte(`{"maxConcurrency":-1}`)); err == nil {

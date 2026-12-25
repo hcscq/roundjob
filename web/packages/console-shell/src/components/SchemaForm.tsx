@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Form, Input, InputNumber, Select, Space, Switch, Tag, Typography } from 'antd';
+import {
+  Alert,
+  Button,
+  Col,
+  Form,
+  Input,
+  InputNumber,
+  Row,
+  Segmented,
+  Select,
+  Space,
+  Switch,
+  Tag,
+} from 'antd';
+import { TAG_NO_MARGIN, formatJSONText } from '../utils';
 import type { FieldSchema, ParamBounds, ParamSchema } from '../types';
-
-const { Text } = Typography;
 
 export interface SchemaFormProps {
   schema?: ParamSchema;
@@ -24,6 +36,13 @@ function tryParseObj(raw: string): Record<string, unknown> {
     // fallback
   }
   return {};
+}
+
+function isFullWidthField(f: FieldSchema): boolean {
+  if (f.type === 'string_list' || f.type === 'enum_list' || f.type === 'json' || f.sensitive) {
+    return true;
+  }
+  return (f.description || '').length > 36;
 }
 
 export const SchemaForm: React.FC<SchemaFormProps> = ({
@@ -85,41 +104,6 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     setObj(next);
     onChange(JSON.stringify(next));
   };
-
-  if (rawMode || fields.length === 0) {
-    const boundedSummary: string[] = [];
-    if (bounds?.allowedValues) {
-      for (const [k, vals] of Object.entries(bounds.allowedValues)) {
-        boundedSummary.push(`${k} ∈ [${vals.join(', ')}]`);
-      }
-    }
-    if (bounds?.maxTimeWindowDays) {
-      boundedSummary.push(`maxDays ≤ ${bounds.maxTimeWindowDays}`);
-    }
-    return (
-      <Space direction="vertical" style={{ width: '100%' }}>
-        {boundedSummary.length > 0 && (
-          <Alert
-            type="warning"
-            showIcon
-            message={`当前账号受授权边界限制：${boundedSummary.join('；')}`}
-          />
-        )}
-        <Input.TextArea
-          rows={5}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder='{"region":"ap","days":3}'
-          style={{ fontFamily: 'monospace' }}
-        />
-        {fields.length > 0 && (
-          <Text type="secondary">
-            <a onClick={() => setRawMode(false)}>切换到 Schema 表单模式</a>
-          </Text>
-        )}
-      </Space>
-    );
-  }
 
   const renderFieldControl = (f: FieldSchema) => {
     const allowedByGrant = bounds?.allowedValues?.[f.key];
@@ -199,6 +183,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           <Select
             mode="tags"
             tokenSeparators={[',']}
+            placeholder="输入后按回车或英文逗号添加，支持多项"
             value={Array.isArray(obj[f.key]) ? (obj[f.key] as string[]) : undefined}
             onChange={(v) => updateKey(f.key, v)}
           />
@@ -243,47 +228,112 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     }
   };
 
+  const boundedSummary: string[] = [];
+  if (bounds?.allowedValues) {
+    for (const [k, vals] of Object.entries(bounds.allowedValues)) {
+      boundedSummary.push(`${k} ∈ [${vals.join(', ')}]`);
+    }
+  }
+  if (bounds?.maxTimeWindowDays) {
+    boundedSummary.push(`maxDays ≤ ${bounds.maxTimeWindowDays}`);
+  }
+
   return (
-    <Space direction="vertical" style={{ width: '100%' }}>
-      {bounds && (
-        <Alert
-          type="warning"
-          showIcon
-          message="当前操作处于细粒度 ParamBounds 权限边界约束下，下拉选项与数值上限已同步收紧。"
+    <Space direction="vertical" style={{ width: '100%' }} size="small">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <Segmented
+          size="small"
+          value={rawMode ? 'raw' : 'form'}
+          options={[
+            { label: '表单模式', value: 'form', disabled: fields.length === 0 },
+            { label: 'JSON 原文', value: 'raw' },
+          ]}
+          onChange={(v) => setRawMode(v === 'raw')}
         />
+        {rawMode ? (
+          <Button
+            size="small"
+            onClick={() => {
+              const { formatted, ok } = formatJSONText(value);
+              if (ok) onChange(formatted);
+            }}
+          >
+            格式化 JSON
+          </Button>
+        ) : null}
+      </div>
+
+      {rawMode || fields.length === 0 ? (
+        <Space direction="vertical" style={{ width: '100%' }}>
+          {boundedSummary.length > 0 && (
+            <Alert
+              type="warning"
+              showIcon
+              message={`当前账号受授权边界限制：${boundedSummary.join('；')}`}
+            />
+          )}
+          <Input.TextArea
+            rows={6}
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder='{"region":"ap","days":3}'
+            style={{ fontFamily: 'monospace' }}
+          />
+        </Space>
+      ) : (
+        <Space direction="vertical" style={{ width: '100%' }}>
+          {bounds && (
+            <Alert
+              type="warning"
+              showIcon
+              message="当前操作处于细粒度 ParamBounds 权限边界约束下，下拉选项与数值上限已同步收紧。"
+            />
+          )}
+          <Form layout="vertical" component={false}>
+            <Row gutter={12}>
+              {fields.map((f) => {
+                const isExplicitReq =
+                  f.required ||
+                  Boolean(bounds?.allowedValues?.[f.key]?.length) ||
+                  Boolean(bounds?.requireExplicitKeys?.includes(f.key));
+                const fullWidth = isFullWidthField(f);
+                return (
+                  <Col key={f.key} xs={24} sm={fullWidth ? 24 : 12}>
+                    <Form.Item
+                      required={isExplicitReq}
+                      style={{ marginBottom: 12 }}
+                      label={
+                        <Space size={6}>
+                          <span>{f.label || f.key}</span>
+                          <Tag style={TAG_NO_MARGIN}>{f.type}</Tag>
+                          {f.sensitive && (
+                            <Tag color="volcano" style={TAG_NO_MARGIN}>
+                              sensitive
+                            </Tag>
+                          )}
+                          {bounds?.allowedValues?.[f.key] && (
+                            <Tag color="blue" style={TAG_NO_MARGIN}>
+                              bounded
+                            </Tag>
+                          )}
+                          {f.timeWindowRole === 'lookback_days' && bounds?.maxTimeWindowDays && (
+                            <Tag color="blue" style={TAG_NO_MARGIN}>
+                              ≤ {bounds.maxTimeWindowDays}d
+                            </Tag>
+                          )}
+                        </Space>
+                      }
+                      extra={f.description}
+                    >
+                      {renderFieldControl(f)}
+                    </Form.Item>
+                  </Col>
+                );
+              })}
+            </Row>
+          </Form>
+        </Space>
       )}
-      <Form layout="vertical" component={false}>
-        {fields.map((f) => {
-          const isExplicitReq =
-            f.required ||
-            Boolean(bounds?.allowedValues?.[f.key]?.length) ||
-            Boolean(bounds?.requireExplicitKeys?.includes(f.key));
-          return (
-            <Form.Item
-              key={f.key}
-              required={isExplicitReq}
-              style={{ marginBottom: 12 }}
-              label={
-                <Space size={6}>
-                  <span>{f.label || f.key}</span>
-                  <Tag>{f.type}</Tag>
-                  {f.sensitive && <Tag color="volcano">sensitive</Tag>}
-                  {bounds?.allowedValues?.[f.key] && <Tag color="blue">bounded</Tag>}
-                  {f.timeWindowRole === 'lookback_days' && bounds?.maxTimeWindowDays && (
-                    <Tag color="blue">≤ {bounds.maxTimeWindowDays}d</Tag>
-                  )}
-                </Space>
-              }
-              extra={f.description}
-            >
-              {renderFieldControl(f)}
-            </Form.Item>
-          );
-        })}
-      </Form>
-      <Text type="secondary">
-        <a onClick={() => setRawMode(true)}>切换到 JSON 原文模式</a>
-      </Text>
     </Space>
   );
 };

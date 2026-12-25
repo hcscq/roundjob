@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Input, Modal, Popover, Space, Table, Tag, Typography, message } from 'antd';
+import { Alert, Button, Input, Modal, Popover, Space, Table, Tag, Typography, message } from 'antd';
 import { ApiOutlined, CopyOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
-import { TAG_NO_MARGIN, formatDateTime } from '../utils';
+import { TAG_NO_MARGIN, formatDateTime, formatJSONText } from '../utils';
 import type { PluginManifestResponse, WSAgentNode } from '../types';
 
 const { Text } = Typography;
@@ -18,6 +18,8 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
   const [rpcMethod, setRpcMethod] = useState('agent.ping');
   const [rpcPayload, setRpcPayload] = useState('{}');
   const [rpcResp, setRpcResp] = useState('');
+  const [rpcError, setRpcError] = useState('');
+  const [rpcElapsedMs, setRpcElapsedMs] = useState<number | null>(null);
   const [rpcLoading, setRpcLoading] = useState(false);
 
   const load = useCallback(async (targetApp = appFilter) => {
@@ -54,29 +56,49 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
 
   const handleSendRPC = async () => {
     if (!rpcNode) return;
+    if (!rpcMethod.trim()) {
+      setRpcError('请输入 RPC Method');
+      return;
+    }
     let payloadObj: unknown;
     try {
       payloadObj = rpcPayload.trim() ? JSON.parse(rpcPayload) : {};
     } catch {
-      message.error('Payload JSON 格式不正确，请检查后再发送');
+      setRpcError('Payload JSON 格式不正确，请检查语法后再发送');
       return;
     }
     setRpcLoading(true);
     setRpcResp('');
+    setRpcError('');
+    setRpcElapsedMs(null);
+    const startMs = performance.now();
     try {
       const res = await requestJSON<{ payload: unknown }>(
         `/api/plugins/wsagent/nodes/${encodeURIComponent(rpcNode.nodeId)}/rpc`,
         {
           method: 'POST',
-          body: { method: rpcMethod, payload: payloadObj },
+          body: { method: rpcMethod.trim(), payload: payloadObj },
         },
       );
+      setRpcElapsedMs(Math.round(performance.now() - startMs));
       setRpcResp(JSON.stringify(res, null, 2));
     } catch (err) {
-      message.error(err instanceof Error ? err.message : String(err));
+      setRpcElapsedMs(Math.round(performance.now() - startMs));
+      const msg = err instanceof Error ? err.message : String(err);
+      setRpcError(msg);
     } finally {
       setRpcLoading(false);
     }
+  };
+
+  const formatRpcPayload = () => {
+    const { formatted, ok } = formatJSONText(rpcPayload);
+    if (!ok) {
+      setRpcError('Payload JSON 语法有误，无法格式化');
+      return;
+    }
+    setRpcError('');
+    setRpcPayload(formatted);
   };
 
   const copyRpcResp = async () => {
@@ -251,6 +273,8 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
                     onClick={() => {
                       setRpcNode(r);
                       setRpcResp('');
+                      setRpcError('');
+                      setRpcElapsedMs(null);
                     }}
                   >
                     RPC
@@ -264,15 +288,42 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
 
       {canRPC && (
         <Modal
+          width={680}
           open={Boolean(rpcNode)}
+          maskClosable={false}
           title={rpcNode ? `节点 RPC 调用: ${rpcNode.nodeId}` : 'RPC'}
           onCancel={() => setRpcNode(null)}
           okText="发送 RPC"
           okButtonProps={{ loading: rpcLoading }}
           onOk={() => void handleSendRPC()}
         >
-          <Space direction="vertical" style={{ width: '100%' }}>
-            <Input value={rpcMethod} onChange={(e) => setRpcMethod(e.target.value)} addonBefore="Method" />
+          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            <Input
+              value={rpcMethod}
+              onChange={(e) => setRpcMethod(e.target.value)}
+              addonBefore="Method"
+              placeholder="agent.ping"
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <Space size={6} wrap>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  常用预设:
+                </Text>
+                <Tag
+                  style={{ ...TAG_NO_MARGIN, cursor: 'pointer' }}
+                  onClick={() => {
+                    setRpcMethod('agent.ping');
+                    setRpcPayload('{}');
+                    setRpcError('');
+                  }}
+                >
+                  agent.ping
+                </Tag>
+              </Space>
+              <Button size="small" onClick={formatRpcPayload}>
+                格式化 JSON
+              </Button>
+            </div>
             <Input.TextArea
               rows={4}
               value={rpcPayload}
@@ -280,12 +331,20 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
               style={{ fontFamily: 'monospace' }}
               placeholder="{}"
             />
+            {rpcError && <Alert type="error" showIcon message="RPC 调用失败" description={rpcError} />}
             {rpcResp && (
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    RPC 响应
-                  </Text>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <Space size={6}>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      RPC 响应
+                    </Text>
+                    {rpcElapsedMs !== null && (
+                      <Tag color="green" style={TAG_NO_MARGIN}>
+                        耗时 {rpcElapsedMs} ms
+                      </Tag>
+                    )}
+                  </Space>
                   <Button size="small" type="link" icon={<CopyOutlined />} onClick={() => void copyRpcResp()}>
                     复制响应
                   </Button>
@@ -296,9 +355,10 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
                     color: '#e2e8f0',
                     padding: 12,
                     borderRadius: 6,
-                    maxHeight: 220,
+                    maxHeight: 320,
                     overflow: 'auto',
                     margin: 0,
+                    fontSize: 12,
                   }}
                 >
                   {rpcResp}

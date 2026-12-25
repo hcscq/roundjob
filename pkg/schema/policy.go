@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
-// JobPolicy holds runtime execution policies enforced by the scheduler.
-// Only policies actively enforced in execution paths are defined here.
+// JobPolicy holds runtime execution policies enforced by the scheduler and executor plugins.
+// Only documented scheduling/routing fields are accepted; unknown top-level keys are rejected.
 type JobPolicy struct {
-	MaxConcurrency int `json:"maxConcurrency,omitempty"`
+	MaxConcurrency   int            `json:"maxConcurrency,omitempty"`
+	PinnedNodeID     string         `json:"pinnedNodeId,omitempty"`
+	RequiredNodeTags []string       `json:"requiredNodeTags,omitempty"`
+	PluginPolicy     map[string]any `json:"pluginPolicy,omitempty"`
 }
 
 // ParseJobPolicy parses and validates a job's policy_json payload.
@@ -25,6 +29,7 @@ func ParseJobPolicy(raw []byte) (JobPolicy, error) {
 	if err := dec.Decode(&p); err != nil {
 		return JobPolicy{}, fmt.Errorf("invalid policyJson: %w", err)
 	}
+	p.PinnedNodeID = strings.TrimSpace(p.PinnedNodeID)
 	if p.MaxConcurrency < 0 {
 		return JobPolicy{}, fmt.Errorf("policyJson.maxConcurrency must be >= 0")
 	}

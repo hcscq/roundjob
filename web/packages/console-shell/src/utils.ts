@@ -63,3 +63,24 @@ export async function validateJSONObjectText(_rule: unknown, raw?: string): Prom
     throw new Error('请输入有效的 JSON 对象（例如 {}）');
   }
 }
+
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)|\x1B\[[0-9;?]*[ -/]*[@-~]|\x1B/g;
+
+export function stripAnsi(text: string): string {
+  if (!text) return '';
+  return text.replace(ANSI_ESCAPE_RE, '');
+}
+
+export function formatJSONText(raw?: string): { formatted: string; ok: boolean } {
+  const src = (raw || '').trim();
+  if (!src) {
+    return { formatted: '{}', ok: true };
+  }
+  try {
+    const parsed = JSON.parse(src);
+    return { formatted: JSON.stringify(parsed, null, 2), ok: true };
+  } catch {
+    return { formatted: raw || '', ok: false };
+  }
+}

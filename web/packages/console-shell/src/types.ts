@@ -143,6 +143,9 @@ export interface ParamBounds {
 
 export interface JobPolicy {
   maxConcurrency?: number;
+  pinnedNodeId?: string;
+  requiredNodeTags?: string[];
+  pluginPolicy?: Record<string, unknown>;
 }
 
 export interface TriggerSpecResponse {

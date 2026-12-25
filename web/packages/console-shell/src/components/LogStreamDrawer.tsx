@@ -1,8 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Button, Drawer, Popconfirm, Segmented, Space, Switch, Tag, Typography, message } from 'antd';
-import { CopyOutlined, RedoOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Button,
+  Descriptions,
+  Drawer,
+  Input,
+  Popconfirm,
+  Segmented,
+  Space,
+  Switch,
+  Tag,
+  Typography,
+  message,
+} from 'antd';
+import {
+  CopyOutlined,
+  DownloadOutlined,
+  RedoOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+  StopOutlined,
+} from '@ant-design/icons';
 import { ApiError, requestJSON, streamSSE } from '../api';
-import { TAG_NO_MARGIN, formatDateTime, formatDuration } from '../utils';
+import { TAG_NO_MARGIN, formatDateTime, formatDuration, stripAnsi } from '../utils';
 import type { ExecutorInfo, JobLogRecord, LogChunk, PluginManifestResponse } from '../types';
 
 const { Text } = Typography;
@@ -44,6 +63,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   const defaultMode: 'sse' | 'pull' = executorSupportsLogStream(log?.executorType, executorList) ? 'sse' : 'pull';
   const [mode, setMode] = useState<'sse' | 'pull'>(defaultMode);
   const [lines, setLines] = useState<string[]>([]);
+  const [keyword, setKeyword] = useState('');
   const [statusLabel, setStatusLabel] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState(false);
@@ -55,9 +75,16 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   const canTrigger = manifest ? Boolean(manifest.capabilities?.['job:trigger']) : true;
   const isRunning = log?.handleCode === 0;
 
+  const visibleLines = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    if (!q) return lines;
+    return lines.filter((line) => line.toLowerCase().includes(q));
+  }, [lines, keyword]);
+
   useEffect(() => {
     if (log) {
       setMode(defaultMode);
+      setKeyword('');
     }
   }, [log?.id, defaultMode]);
 
@@ -65,7 +92,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     if (autoScroll && preRef.current) {
       preRef.current.scrollTop = preRef.current.scrollHeight;
     }
-  }, [lines, autoScroll]);
+  }, [visibleLines, autoScroll]);
 
   const stopStream = () => {
     abortRef.current?.abort();
@@ -81,7 +108,10 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
         `/api/logs/${log.id}/executor-log?fromLineNum=${fromLine}`,
       );
       const nextContent = chunk.logContent
-        ? chunk.logContent.replace(/\r?\n$/, '').split(/\r?\n/)
+        ? chunk.logContent
+            .replace(/\r?\n$/, '')
+            .split(/\r?\n/)
+            .map(stripAnsi)
         : [];
       if (reset) {
         setLines(nextContent);
@@ -115,7 +145,8 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
       signal: ac.signal,
       onEvent: (evName, data) => {
         if (data.lines && data.lines.length > 0) {
-          setLines((prev) => [...prev, ...data.lines!]);
+          const cleaned = data.lines.map(stripAnsi);
+          setLines((prev) => [...prev, ...cleaned]);
         }
         if (evName === 'done' || data.done) {
           const desc = data.error ? `${data.status || 'done'}: ${data.error}` : data.status || 'done';
@@ -200,18 +231,31 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   };
 
   const handleCopyLogs = async () => {
-    if (lines.length === 0) return;
+    if (visibleLines.length === 0) return;
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
-      message.success(`已复制 ${lines.length} 行日志`);
+      await navigator.clipboard.writeText(visibleLines.join('\n'));
+      message.success(`已复制 ${visibleLines.length} 行日志`);
     } catch {
       message.error('复制失败，请检查浏览器剪贴板权限');
     }
   };
 
+  const handleDownloadLogs = () => {
+    if (!log || visibleLines.length === 0) return;
+    const blob = new Blob([visibleLines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `roundjob-log-${log.id}.log`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <Drawer
-      width={780}
+      width={860}
       open={open}
       onClose={onClose}
       title={
@@ -243,8 +287,11 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
               增量拉取
             </Button>
           )}
-          <Button size="small" icon={<CopyOutlined />} disabled={lines.length === 0} onClick={() => void handleCopyLogs()}>
+          <Button size="small" icon={<CopyOutlined />} disabled={visibleLines.length === 0} onClick={() => void handleCopyLogs()}>
             复制
+          </Button>
+          <Button size="small" icon={<DownloadOutlined />} disabled={visibleLines.length === 0} onClick={handleDownloadLogs}>
+            下载
           </Button>
           {canTrigger ? (
             <>
@@ -269,15 +316,51 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     >
       {log && (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
+            <Descriptions.Item label="AppName">{log.appName}</Descriptions.Item>
+            <Descriptions.Item label="Handler">
+              <code>{log.executorHandler}</code>
+            </Descriptions.Item>
+            <Descriptions.Item label="触发方">{log.triggeredBy || 'scheduler'}</Descriptions.Item>
+            <Descriptions.Item label="执行节点">{log.executorAddress || '-'}</Descriptions.Item>
+            <Descriptions.Item label="触发时间">{formatDateTime(log.triggerTime)}</Descriptions.Item>
+            <Descriptions.Item label="耗时">{formatDuration(log.triggerTime, log.handleTime)}</Descriptions.Item>
+            {log.executorParam ? (
+              <Descriptions.Item label="任务参数" span={2}>
+                <Text code copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                  {log.executorParam}
+                </Text>
+              </Descriptions.Item>
+            ) : null}
+            {log.triggerMsg ? (
+              <Descriptions.Item label="调度回执" span={2}>
+                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                  {log.triggerMsg}
+                </Text>
+              </Descriptions.Item>
+            ) : null}
+            {log.handleMsg ? (
+              <Descriptions.Item label="执行回执" span={2}>
+                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                  {log.handleMsg}
+                </Text>
+              </Descriptions.Item>
+            ) : null}
+          </Descriptions>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            <Text type="secondary" style={{ fontSize: 12 }}>
-              App: <strong>{log.appName}</strong> | Handler: <code>{log.executorHandler}</code> | 触发方:{' '}
-              <strong>{log.triggeredBy || 'scheduler'}</strong> | 触发时间: {formatDateTime(log.triggerTime)} | 耗时:{' '}
-              {formatDuration(log.triggerTime, log.handleTime)}
-            </Text>
+            <Input
+              allowClear
+              size="small"
+              prefix={<SearchOutlined />}
+              placeholder="按关键词过滤日志行..."
+              style={{ width: 240 }}
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
             <Space size={8} align="center">
               <Text type="secondary" style={{ fontSize: 12 }}>
-                共 {lines.length} 行
+                {keyword.trim() ? `匹配 ${visibleLines.length} / 共 ${lines.length} 行` : `共 ${lines.length} 行`}
               </Text>
               <Space size={4}>
                 <Text type="secondary" style={{ fontSize: 12 }}>
@@ -290,21 +373,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
               </Tag>
             </Space>
           </div>
-          {log.executorParam ? (
-            <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }} ellipsis={{ tooltip: log.executorParam }}>
-              参数: {log.executorParam}
-            </Text>
-          ) : null}
-          {log.triggerMsg && (
-            <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
-              TriggerMsg: {log.triggerMsg}
-            </Text>
-          )}
-          {log.handleMsg && (
-            <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
-              HandleMsg: {log.handleMsg}
-            </Text>
-          )}
+
           <pre
             ref={preRef}
             style={{
@@ -313,7 +382,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
               padding: 16,
               borderRadius: 8,
               minHeight: 360,
-              maxHeight: '60vh',
+              maxHeight: '58vh',
               overflow: 'auto',
               fontSize: 12,
               lineHeight: 1.55,
@@ -322,7 +391,13 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
               wordBreak: 'break-all',
             }}
           >
-            {lines.length > 0 ? lines.join('\n') : loading ? '等待日志输出...' : '(暂无日志输出)'}
+            {visibleLines.length > 0
+              ? visibleLines.join('\n')
+              : loading
+                ? '等待日志输出...'
+                : keyword.trim()
+                  ? '(没有匹配该关键词的日志行)'
+                  : '(暂无日志输出)'}
           </pre>
         </Space>
       )}
