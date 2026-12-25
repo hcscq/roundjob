@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Button, Drawer, Segmented, Space, Tag, Typography, message } from 'antd';
-import { StopOutlined, RedoOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Button, Drawer, Popconfirm, Segmented, Space, Switch, Tag, Typography, message } from 'antd';
+import { CopyOutlined, RedoOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import { ApiError, requestJSON, streamSSE } from '../api';
+import { TAG_NO_MARGIN, formatDateTime, formatDuration } from '../utils';
 import type { ExecutorInfo, JobLogRecord, LogChunk, PluginManifestResponse } from '../types';
 
 const { Text } = Typography;
@@ -46,14 +47,25 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   const [statusLabel, setStatusLabel] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [acting, setActing] = useState(false);
+  const [autoScroll, setAutoScroll] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
   const fromLineRef = useRef<number>(1);
+  const preRef = useRef<HTMLPreElement | null>(null);
+
+  const canTrigger = manifest ? Boolean(manifest.capabilities?.['job:trigger']) : true;
+  const isRunning = log?.handleCode === 0;
 
   useEffect(() => {
     if (log) {
       setMode(defaultMode);
     }
   }, [log?.id, defaultMode]);
+
+  useEffect(() => {
+    if (autoScroll && preRef.current) {
+      preRef.current.scrollTop = preRef.current.scrollHeight;
+    }
+  }, [lines, autoScroll]);
 
   const stopStream = () => {
     abortRef.current?.abort();
@@ -187,24 +199,36 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     }
   };
 
+  const handleCopyLogs = async () => {
+    if (lines.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      message.success(`已复制 ${lines.length} 行日志`);
+    } catch {
+      message.error('复制失败，请检查浏览器剪贴板权限');
+    }
+  };
+
   return (
     <Drawer
-      width={760}
+      width={780}
       open={open}
       onClose={onClose}
       title={
         log ? (
-          <Space>
+          <Space wrap size={6}>
             <span>执行日志 #{log.id}</span>
-            <Tag color="geekblue">{log.executorType || 'xxl'}</Tag>
-            <Tag>{log.executorAddress || 'pending'}</Tag>
+            <Tag color="geekblue" style={TAG_NO_MARGIN}>
+              {log.executorType || 'xxl'}
+            </Tag>
+            <Tag style={TAG_NO_MARGIN}>{log.executorAddress || 'pending'}</Tag>
           </Space>
         ) : (
           '执行日志'
         )
       }
       extra={
-        <Space>
+        <Space wrap size={6}>
           <Segmented
             size="small"
             value={mode}
@@ -219,24 +243,58 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
               增量拉取
             </Button>
           )}
-          <Button size="small" danger icon={<StopOutlined />} loading={acting} onClick={() => void handleKill()}>
-            终止
+          <Button size="small" icon={<CopyOutlined />} disabled={lines.length === 0} onClick={() => void handleCopyLogs()}>
+            复制
           </Button>
-          <Button size="small" icon={<RedoOutlined />} loading={acting} onClick={() => void handleRetry()}>
-            重跑
-          </Button>
+          {canTrigger ? (
+            <>
+              <Popconfirm
+                title="确认向执行器下发终止指令？"
+                disabled={!isRunning}
+                onConfirm={() => void handleKill()}
+              >
+                <Button size="small" danger icon={<StopOutlined />} disabled={!isRunning} loading={acting}>
+                  终止
+                </Button>
+              </Popconfirm>
+              <Popconfirm title="确认按相同参数重跑该任务？" onConfirm={() => void handleRetry()}>
+                <Button size="small" icon={<RedoOutlined />} loading={acting}>
+                  重跑
+                </Button>
+              </Popconfirm>
+            </>
+          ) : null}
         </Space>
       }
     >
       {log && (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <Text type="secondary">
-              App: <strong>{log.appName}</strong> | Handler: <strong>{log.executorHandler}</strong> | 触发方:{' '}
-              <strong>{log.triggeredBy || 'scheduler'}</strong>
+          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              App: <strong>{log.appName}</strong> | Handler: <code>{log.executorHandler}</code> | 触发方:{' '}
+              <strong>{log.triggeredBy || 'scheduler'}</strong> | 触发时间: {formatDateTime(log.triggerTime)} | 耗时:{' '}
+              {formatDuration(log.triggerTime, log.handleTime)}
             </Text>
-            <Tag color={loading ? 'processing' : 'default'}>{statusLabel || '就绪'}</Tag>
+            <Space size={8} align="center">
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                共 {lines.length} 行
+              </Text>
+              <Space size={4}>
+                <Text type="secondary" style={{ fontSize: 12 }}>
+                  自动滚动
+                </Text>
+                <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
+              </Space>
+              <Tag color={loading ? 'processing' : 'default'} style={TAG_NO_MARGIN}>
+                {statusLabel || '就绪'}
+              </Tag>
+            </Space>
           </div>
+          {log.executorParam ? (
+            <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }} ellipsis={{ tooltip: log.executorParam }}>
+              参数: {log.executorParam}
+            </Text>
+          ) : null}
           {log.triggerMsg && (
             <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
               TriggerMsg: {log.triggerMsg}
@@ -248,13 +306,14 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             </Text>
           )}
           <pre
+            ref={preRef}
             style={{
               background: '#0f172a',
               color: '#e2e8f0',
               padding: 16,
               borderRadius: 8,
               minHeight: 360,
-              maxHeight: '62vh',
+              maxHeight: '60vh',
               overflow: 'auto',
               fontSize: 12,
               lineHeight: 1.55,

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AutoComplete,
   Button,
   Form,
   Input,
@@ -17,9 +18,23 @@ import {
 import { PlayCircleOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
 import { SchemaForm } from '../components/SchemaForm';
-import type { AppRecord, JobLogRecord, JobRecord, PluginManifestResponse, TriggerSpecResponse } from '../types';
+import { TAG_NO_MARGIN, formatDateTime, validateJSONObjectText } from '../utils';
+import type {
+  AppRecord,
+  JobLogRecord,
+  JobRecord,
+  PluginManifestResponse,
+  TaskDescriptor,
+  TriggerSpecResponse,
+} from '../types';
 
 const { Text } = Typography;
+
+const CRON_PRESETS = [
+  { label: '每5分钟', expr: '0 0/5 * * * ?' },
+  { label: '每小时', expr: '0 0 * * * ?' },
+  { label: '每天0点', expr: '0 0 0 * * ?' },
+];
 
 export const JobsPage: React.FC<{
   manifest: PluginManifestResponse;
@@ -29,13 +44,17 @@ export const JobsPage: React.FC<{
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [appFilter, setAppFilter] = useState('');
   const [loading, setLoading] = useState(false);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
 
   const [editOpen, setEditOpen] = useState(false);
   const [editing, setEditing] = useState<JobRecord | null>(null);
+  const [saving, setSaving] = useState(false);
   const [form] = Form.useForm();
   const [nextTimes, setNextTimes] = useState<string[]>([]);
+  const watchExecType = Form.useWatch('executorType', form);
 
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [triggerSpec, setTriggerSpec] = useState<TriggerSpecResponse | null>(null);
@@ -46,28 +65,78 @@ export const JobsPage: React.FC<{
   const canTrigger = Boolean(manifest.capabilities['job:trigger']);
   const execOptions = (manifest.executors || []).map((e) => ({ label: e.type, value: e.type }));
 
-  const load = async (targetPage = page, targetApp = appFilter) => {
-    setLoading(true);
-    try {
-      const q = new URLSearchParams({ page: String(targetPage), pageSize: '20' });
-      if (targetApp) q.set('app', targetApp);
-      const [jr, ar] = await Promise.all([
-        requestJSON<{ items: JobRecord[]; total: number }>(`/api/jobs?${q.toString()}`),
-        requestJSON<{ items: AppRecord[] }>('/api/apps'),
-      ]);
-      setJobs(jr.items || []);
-      setTotal(jr.total || 0);
-      setApps(ar.items || []);
-    } catch (err) {
-      message.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  };
+  const load = useCallback(
+    async (targetPage = page, targetPageSize = pageSize, targetApp = appFilter) => {
+      setLoading(true);
+      try {
+        const q = new URLSearchParams({ page: String(targetPage), pageSize: String(targetPageSize) });
+        if (targetApp) q.set('app', targetApp);
+        const [jr, ar] = await Promise.all([
+          requestJSON<{ items: JobRecord[]; total: number }>(`/api/jobs?${q.toString()}`),
+          requestJSON<{ items: AppRecord[] }>('/api/apps'),
+        ]);
+        setJobs(jr.items || []);
+        setTotal(jr.total || 0);
+        setApps(ar.items || []);
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : String(err));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [page, pageSize, appFilter],
+  );
 
   useEffect(() => {
-    void load(page, appFilter);
-  }, [page, appFilter]);
+    void load(page, pageSize, appFilter);
+  }, [load, page, pageSize, appFilter]);
+
+  const matchingCatalog = useMemo(() => {
+    const all = manifest.catalog || [];
+    if (!watchExecType) return all;
+    const matched = all.filter((c) => c.executorType === watchExecType);
+    return matched.length > 0 ? matched : all;
+  }, [manifest.catalog, watchExecType]);
+
+  const handlerOptions = useMemo(
+    () =>
+      matchingCatalog.map((c: TaskDescriptor) => ({
+        value: c.handler,
+        label: (
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <Space size={6}>
+              <code>{c.handler}</code>
+              {c.displayName ? <Text type="secondary">{c.displayName}</Text> : null}
+            </Space>
+            {c.description ? (
+              <Text type="secondary" ellipsis style={{ fontSize: 12 }}>
+                {c.description}
+              </Text>
+            ) : null}
+          </div>
+        ),
+      })),
+    [matchingCatalog],
+  );
+
+  const handleSelectCatalogHandler = (handlerName: string) => {
+    const found = (manifest.catalog || []).find(
+      (c) => c.handler === handlerName && (!watchExecType || c.executorType === watchExecType),
+    );
+    if (!found) return;
+    const curDesc = String(form.getFieldValue('jobDesc') || '').trim();
+    if (!curDesc && found.displayName) {
+      form.setFieldValue('jobDesc', found.displayName);
+    }
+    const curTimeout = form.getFieldValue('executorTimeout');
+    if ((curTimeout === undefined || curTimeout === 60) && found.capabilities?.defaultTimeoutSec) {
+      form.setFieldValue('executorTimeout', found.capabilities.defaultTimeoutSec);
+    }
+    const curSchema = String(form.getFieldValue('paramsSchemaText') || '').trim();
+    if ((!curSchema || curSchema === '{}') && found.paramsSchema) {
+      form.setFieldValue('paramsSchemaText', JSON.stringify(found.paramsSchema, null, 2));
+    }
+  };
 
   const openCreate = () => {
     setEditing(null);
@@ -101,8 +170,8 @@ export const JobsPage: React.FC<{
     setEditOpen(true);
   };
 
-  const previewCron = async () => {
-    const expr = form.getFieldValue('cron') as string;
+  const previewCron = async (overrideExpr?: string) => {
+    const expr = overrideExpr ?? (form.getFieldValue('cron') as string);
     if (!expr) return;
     try {
       const res = await requestJSON<{ next: string[] }>(`/api/cron/next?expr=${encodeURIComponent(expr)}&n=5`);
@@ -113,6 +182,7 @@ export const JobsPage: React.FC<{
   };
 
   const handleSave = async () => {
+    setSaving(true);
     try {
       const vals = await form.validateFields();
       const paramsSchema = vals.paramsSchemaText?.trim() ? JSON.parse(vals.paramsSchemaText) : {};
@@ -133,15 +203,21 @@ export const JobsPage: React.FC<{
     } catch (err) {
       if (err && typeof err === 'object' && 'errorFields' in err) return;
       message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const toggleEnable = async (j: JobRecord, nextEnabled: boolean) => {
+    setTogglingId(j.id);
     try {
       await requestJSON(`/api/jobs/${j.id}/${nextEnabled ? 'enable' : 'disable'}`, { method: 'POST', body: {} });
+      message.success(`任务 #${j.id} ${nextEnabled ? '已启用' : '已停用'}`);
       await load();
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingId(null);
     }
   };
 
@@ -194,7 +270,7 @@ export const JobsPage: React.FC<{
         )}
         <Select
           allowClear
-          style={{ width: 200 }}
+          style={{ width: 220 }}
           placeholder="按 AppName 过滤"
           value={appFilter || undefined}
           options={apps.map((a) => ({ label: a.appName, value: a.appName }))}
@@ -208,15 +284,21 @@ export const JobsPage: React.FC<{
         </Button>
       </Space>
 
-      <Table
+      <Table<JobRecord>
         rowKey="id"
         loading={loading}
         dataSource={jobs}
+        scroll={{ x: 'max-content' }}
         pagination={{
           current: page,
-          pageSize: 20,
+          pageSize,
           total,
-          onChange: (p) => setPage(p),
+          showSizeChanger: true,
+          showTotal: (t) => `共 ${t} 条`,
+          onChange: (p, ps) => {
+            setPage(p);
+            setPageSize(ps);
+          },
         }}
         columns={[
           { title: 'ID', dataIndex: 'id', width: 65 },
@@ -225,11 +307,20 @@ export const JobsPage: React.FC<{
             title: '类型',
             dataIndex: 'executorType',
             width: 90,
-            render: (v: string) => <Tag color="blue">{v || 'xxl'}</Tag>,
+            render: (v: string) => (
+              <Tag color="blue" style={TAG_NO_MARGIN}>
+                {v || 'xxl'}
+              </Tag>
+            ),
           },
-          { title: '任务描述', dataIndex: 'jobDesc' },
-          { title: 'Cron', dataIndex: 'cron', render: (c: string) => <code>{c}</code> },
-          { title: 'Handler', dataIndex: 'executorHandler', render: (h: string) => <code>{h}</code> },
+          { title: '任务描述', dataIndex: 'jobDesc', ellipsis: true },
+          { title: 'Cron', dataIndex: 'cron', width: 150, render: (c: string) => <code>{c}</code> },
+          {
+            title: 'Handler',
+            dataIndex: 'executorHandler',
+            ellipsis: true,
+            render: (h: string) => <code>{h}</code>,
+          },
           { title: '路由策略', dataIndex: 'routeStrategy', width: 115 },
           {
             title: '状态',
@@ -237,14 +328,22 @@ export const JobsPage: React.FC<{
             width: 85,
             render: (en: boolean, rec) =>
               canWrite ? (
-                <Switch checked={en} size="small" onChange={(v) => void toggleEnable(rec, v)} />
+                <Switch
+                  checked={en}
+                  size="small"
+                  loading={togglingId === rec.id}
+                  onChange={(v) => void toggleEnable(rec, v)}
+                />
               ) : (
-                <Tag color={en ? 'green' : 'default'}>{en ? '启用' : '停用'}</Tag>
+                <Tag color={en ? 'green' : 'default'} style={TAG_NO_MARGIN}>
+                  {en ? '启用' : '停用'}
+                </Tag>
               ),
           },
           {
             title: '操作',
-            width: 220,
+            width: 210,
+            fixed: 'right',
             render: (_, rec) => (
               <Space size="small">
                 {canTrigger && (
@@ -280,6 +379,7 @@ export const JobsPage: React.FC<{
         width={680}
         open={editOpen}
         title={editing ? `编辑任务 #${editing.id}` : '新建调度任务'}
+        confirmLoading={saving}
         onCancel={() => setEditOpen(false)}
         onOk={() => void handleSave()}
         destroyOnClose
@@ -305,21 +405,49 @@ export const JobsPage: React.FC<{
             <Input />
           </Form.Item>
           <Space style={{ display: 'flex', alignItems: 'flex-end' }} size="middle">
-            <Form.Item name="cron" label="Cron (Quartz 含秒)" rules={[{ required: true }]} style={{ flex: 1 }}>
+            <Form.Item name="cron" label="Cron (Quartz 含秒)" rules={[{ required: true }]} style={{ flex: 1, marginBottom: 8 }}>
               <Input />
             </Form.Item>
-            <Form.Item label=" ">
+            <Form.Item label=" " style={{ marginBottom: 8 }}>
               <Button onClick={() => void previewCron()}>预览触发</Button>
             </Form.Item>
           </Space>
+          <Space size={6} wrap style={{ marginBottom: 12 }}>
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              常用预设:
+            </Text>
+            {CRON_PRESETS.map((p) => (
+              <Tag
+                key={p.expr}
+                style={{ ...TAG_NO_MARGIN, cursor: 'pointer' }}
+                onClick={() => {
+                  form.setFieldValue('cron', p.expr);
+                  void previewCron(p.expr);
+                }}
+              >
+                {p.label}
+              </Tag>
+            ))}
+          </Space>
           {nextTimes.length > 0 && (
             <div style={{ marginBottom: 12 }}>
-              <Text type="secondary">接下来触发: {nextTimes.join(' | ')}</Text>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                接下来触发: {nextTimes.map((t) => formatDateTime(t)).join(' | ')}
+              </Text>
             </div>
           )}
           <Space style={{ display: 'flex' }} size="middle">
             <Form.Item name="executorHandler" label="Handler" rules={[{ required: true }]} style={{ flex: 1 }}>
-              <Input placeholder="echo / sleep / demoJobHandler" />
+              <AutoComplete
+                options={handlerOptions}
+                filterOption={(inputValue, option) =>
+                  String(option?.value || '')
+                    .toLowerCase()
+                    .includes(inputValue.toLowerCase())
+                }
+                onSelect={handleSelectCatalogHandler}
+                placeholder="输入或从任务契约目录选择 Handler"
+              />
             </Form.Item>
             <Form.Item name="routeStrategy" label="路由策略" style={{ width: 160 }}>
               <Select
@@ -339,10 +467,20 @@ export const JobsPage: React.FC<{
             <Input.TextArea rows={2} style={{ fontFamily: 'monospace' }} />
           </Form.Item>
           <Space style={{ display: 'flex' }} size="middle">
-            <Form.Item name="policyJsonText" label="Policy JSON" style={{ flex: 1 }}>
+            <Form.Item
+              name="policyJsonText"
+              label="Policy JSON"
+              style={{ flex: 1 }}
+              rules={[{ validator: validateJSONObjectText }]}
+            >
               <Input.TextArea rows={2} placeholder='{"maxConcurrency":1}' style={{ fontFamily: 'monospace' }} />
             </Form.Item>
-            <Form.Item name="paramsSchemaText" label="Params Schema JSON" style={{ flex: 1 }}>
+            <Form.Item
+              name="paramsSchemaText"
+              label="Params Schema JSON"
+              style={{ flex: 1 }}
+              rules={[{ validator: validateJSONObjectText }]}
+            >
               <Input.TextArea rows={2} placeholder="{}" style={{ fontFamily: 'monospace' }} />
             </Form.Item>
           </Space>
