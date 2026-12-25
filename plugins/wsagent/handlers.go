@@ -536,6 +536,10 @@ func (p *Plugin) handleRPCNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid rpc request")
 		return
 	}
+	if p.rpcTimeout > 0 {
+		rc := http.NewResponseController(w)
+		_ = rc.SetWriteDeadline(time.Now().Add(p.rpcTimeout + 15*time.Second))
+	}
 	res, err := p.SendRPC(r.Context(), nodeID, body.Method, body.Payload)
 	if p.svc != nil {
 		outcome := "SUCCESS"
