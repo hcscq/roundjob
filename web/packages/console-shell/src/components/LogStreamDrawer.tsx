@@ -316,7 +316,13 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     >
       {log && (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
-          <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
+          <Descriptions
+            bordered
+            size="small"
+            column={2}
+            labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
+            contentStyle={{ minWidth: 0, wordBreak: 'break-word' }}
+          >
             <Descriptions.Item label="AppName">{log.appName}</Descriptions.Item>
             <Descriptions.Item label="Handler">
               <code>{log.executorHandler}</code>
@@ -334,14 +340,14 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             ) : null}
             {log.triggerMsg ? (
               <Descriptions.Item label="调度回执" span={2}>
-                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}>
                   {log.triggerMsg}
                 </Text>
               </Descriptions.Item>
             ) : null}
             {log.handleMsg ? (
               <Descriptions.Item label="执行回执" span={2}>
-                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12 }}>
+                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}>
                   {log.handleMsg}
                 </Text>
               </Descriptions.Item>

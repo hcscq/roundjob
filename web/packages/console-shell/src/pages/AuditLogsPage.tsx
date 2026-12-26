@@ -216,7 +216,13 @@ export const AuditLogsPage: React.FC = () => {
       >
         {selected && (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
-            <Descriptions bordered size="small" column={2}>
+            <Descriptions
+              bordered
+              size="small"
+              column={2}
+              labelStyle={{ width: 96, whiteSpace: 'nowrap' }}
+              contentStyle={{ minWidth: 0, wordBreak: 'break-word' }}
+            >
               <Descriptions.Item label="时间">{formatDateTime(selected.occurredAt)}</Descriptions.Item>
               <Descriptions.Item label="结果">
                 <Tag color={outcomeColor(selected.outcome)} style={TAG_NO_MARGIN}>
