@@ -243,9 +243,10 @@ export const LogsPage: React.FC<{
       <Table<JobLogRecord>
         rowKey="id"
         size="middle"
+        className="rj-single-line-table"
         loading={loading}
         dataSource={items}
-        scroll={{ x: 980 }}
+        scroll={{ x: 1080 }}
         rowClassName={(r) => (logOutcomeMeta(r).isFailure ? 'rj-log-row-failed' : '')}
         pagination={{
           current: page,
@@ -262,7 +263,7 @@ export const LogsPage: React.FC<{
           {
             title: '状态',
             key: 'status',
-            width: 124,
+            width: 120,
             render: (_, r) => {
               const outcome = logOutcomeMeta(r);
               const tMeta = triggerStatusMeta(r.triggerCode);
@@ -289,79 +290,83 @@ export const LogsPage: React.FC<{
             },
           },
           {
-            title: 'ID',
+            title: 'LogID',
             dataIndex: 'id',
-            width: 78,
-            render: (id: number, r) => (
-              <div style={{ lineHeight: 1.35 }}>
-                <Text strong>#{id}</Text>
-                <div>
-                  <Text type="secondary" style={{ fontSize: 12 }}>
-                    Job #{r.jobId}
-                  </Text>
-                </div>
-              </div>
+            width: 64,
+            render: (id: number) => <Text strong>{id}</Text>,
+          },
+          {
+            title: 'JobID',
+            dataIndex: 'jobId',
+            width: 62,
+          },
+          {
+            title: '触发时间',
+            dataIndex: 'triggerTime',
+            width: 148,
+            render: (v: string) => (
+              <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 12 }}>
+                {formatDateTime(v)}
+              </span>
             ),
           },
           {
-            title: '任务',
-            key: 'task',
-            width: 245,
+            title: 'AppName',
+            dataIndex: 'appName',
+            width: 134,
             ellipsis: { showTitle: false },
-            render: (_, r) => (
-              <div style={{ minWidth: 0, lineHeight: 1.4 }}>
-                <Tooltip title={r.executorHandler}>
-                  <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
-                    {r.executorHandler}
-                  </Text>
-                </Tooltip>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 3, minWidth: 0 }}>
-                  <Tag
-                    color="blue"
-                    style={{ ...TAG_NO_MARGIN, fontSize: 11, lineHeight: '16px', paddingInline: 5, flexShrink: 0 }}
-                  >
-                    {r.executorType || 'xxl'}
-                  </Tag>
-                  <Tooltip title={r.appName}>
-                    <Text type="secondary" ellipsis style={{ fontSize: 12, minWidth: 0 }}>
-                      {r.appName}
-                    </Text>
-                  </Tooltip>
-                </div>
-              </div>
+            render: (v: string) => (
+              <Tooltip title={v}>
+                <Text ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 13 }}>
+                  {v}
+                </Text>
+              </Tooltip>
             ),
           },
           {
-            title: '触发与耗时',
-            key: 'timing',
-            width: 168,
-            render: (_, r) => {
-              const dur = formatDuration(r.triggerTime, r.handleTime);
-              const by = r.triggeredBy || 'scheduler';
-              return (
-                <div style={{ minWidth: 0, lineHeight: 1.4 }}>
-                  <div style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 13 }}>
-                    {formatDateTime(r.triggerTime)}
-                  </div>
-                  <Tooltip title={`耗时 ${dur} · 触发方: ${by}`}>
-                    <Text type="secondary" ellipsis style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
-                      耗时 {dur} · {by}
-                    </Text>
-                  </Tooltip>
-                </div>
-              );
-            },
+            title: '类型',
+            dataIndex: 'executorType',
+            width: 72,
+            render: (v: string) => (
+              <Tag color="blue" style={TAG_NO_MARGIN}>
+                {v || 'xxl'}
+              </Tag>
+            ),
+          },
+          {
+            title: 'Handler',
+            dataIndex: 'executorHandler',
+            ellipsis: { showTitle: false },
+            render: (v: string) => (
+              <Tooltip title={v}>
+                <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                  {v}
+                </Text>
+              </Tooltip>
+            ),
           },
           {
             title: '节点',
             dataIndex: 'executorAddress',
-            width: 130,
+            width: 124,
             ellipsis: { showTitle: false },
             render: (addr: string) => (
               <Tooltip title={addr || '-'}>
                 <Text ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 13 }}>
                   {addr || '-'}
                 </Text>
+              </Tooltip>
+            ),
+          },
+          {
+            title: '耗时',
+            key: 'duration',
+            width: 74,
+            render: (_, r) => (
+              <Tooltip title={`触发方: ${r.triggeredBy || 'scheduler'}`}>
+                <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 12 }}>
+                  {formatDuration(r.triggerTime, r.handleTime)}
+                </span>
               </Tooltip>
             ),
           },
@@ -400,7 +405,7 @@ export const LogsPage: React.FC<{
           },
           {
             title: '操作',
-            width: 110,
+            width: 106,
             fixed: 'right',
             render: (_, rec) => (
               <Button size="small" icon={<FileTextOutlined />} onClick={() => setActiveLog(rec)}>

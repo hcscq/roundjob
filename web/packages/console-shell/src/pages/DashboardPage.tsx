@@ -409,9 +409,10 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
             <Table<JobLogRecord>
               rowKey="id"
               size="small"
+              className="rj-single-line-table"
               loading={loading}
               pagination={false}
-              scroll={{ x: 540 }}
+              scroll={{ x: 580 }}
               rowClassName={(r) => (logOutcomeMeta(r).isFailure ? 'rj-log-row-failed' : '')}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无调度记录" />,
@@ -421,7 +422,7 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
                 {
                   title: '状态',
                   key: 'status',
-                  width: 116,
+                  width: 112,
                   render: (_, r) => {
                     const outcome = logOutcomeMeta(r);
                     const tMeta = triggerStatusMeta(r.triggerCode);
@@ -448,54 +449,60 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
                   },
                 },
                 {
-                  title: '任务',
-                  key: 'task',
+                  title: 'ID',
+                  dataIndex: 'id',
+                  width: 52,
+                  render: (id: number) => `#${id}`,
+                },
+                {
+                  title: 'Handler',
+                  dataIndex: 'executorHandler',
+                  ellipsis: { showTitle: false },
+                  render: (h: string, r) => (
+                    <Tooltip title={`${r.appName} (${r.executorType || 'xxl'}) · ${h}`}>
+                      <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                        {h}
+                      </Text>
+                    </Tooltip>
+                  ),
+                },
+                {
+                  title: '错误 / 回执',
+                  key: 'summary',
                   ellipsis: { showTitle: false },
                   render: (_, r) => {
                     const outcome = logOutcomeMeta(r);
-                    return (
-                      <div style={{ minWidth: 0, lineHeight: 1.35 }}>
-                        <Tooltip title={r.executorHandler}>
-                          <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
-                            {r.executorHandler}
+                    const msg = outcome.summaryMsg;
+                    if (outcome.isFailure) {
+                      return (
+                        <Tooltip title={msg || outcome.label}>
+                          <Text
+                            type="danger"
+                            ellipsis
+                            style={{ maxWidth: '100%', display: 'block', fontSize: 12, cursor: 'pointer' }}
+                            onClick={() => setActiveLog(r)}
+                          >
+                            {msg || outcome.label}
                           </Text>
                         </Tooltip>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, minWidth: 0 }}>
-                          <Text type="secondary" ellipsis style={{ fontSize: 12, minWidth: 0 }}>
-                            #{r.id} · {r.appName}
+                      );
+                    }
+                    if (msg) {
+                      return (
+                        <Tooltip title={msg}>
+                          <Text type="secondary" ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                            {msg}
                           </Text>
-                          <Tag
-                            style={{
-                              ...TAG_NO_MARGIN,
-                              fontSize: 11,
-                              lineHeight: '16px',
-                              paddingInline: 5,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {r.executorType || 'xxl'}
-                          </Tag>
-                        </div>
-                        {outcome.isFailure && outcome.summaryMsg ? (
-                          <Tooltip title={outcome.summaryMsg}>
-                            <Text
-                              type="danger"
-                              ellipsis
-                              style={{ fontSize: 11, display: 'block', marginTop: 2, cursor: 'pointer' }}
-                              onClick={() => setActiveLog(r)}
-                            >
-                              {outcome.summaryMsg}
-                            </Text>
-                          </Tooltip>
-                        ) : null}
-                      </div>
-                    );
+                        </Tooltip>
+                      );
+                    }
+                    return <Text type="secondary">-</Text>;
                   },
                 },
                 {
                   title: '触发时间',
                   dataIndex: 'triggerTime',
-                  width: 146,
+                  width: 140,
                   render: (v: string) => (
                     <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 12 }}>
                       {formatDateTime(v)}
@@ -505,7 +512,7 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
                 {
                   title: '操作',
                   key: 'action',
-                  width: 64,
+                  width: 60,
                   fixed: 'right',
                   render: (_, r) => (
                     <Button

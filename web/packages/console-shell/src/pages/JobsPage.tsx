@@ -15,6 +15,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -322,9 +323,11 @@ export const JobsPage: React.FC<{
 
       <Table<JobRecord>
         rowKey="id"
+        size="middle"
+        className="rj-single-line-table"
         loading={loading}
         dataSource={jobs}
-        scroll={{ x: 'max-content' }}
+        scroll={{ x: 1000 }}
         pagination={{
           current: page,
           pageSize,
@@ -337,31 +340,11 @@ export const JobsPage: React.FC<{
           },
         }}
         columns={[
-          { title: 'ID', dataIndex: 'id', width: 65 },
-          { title: 'AppName', dataIndex: 'appName' },
-          {
-            title: '类型',
-            dataIndex: 'executorType',
-            width: 90,
-            render: (v: string) => (
-              <Tag color="blue" style={TAG_NO_MARGIN}>
-                {v || 'xxl'}
-              </Tag>
-            ),
-          },
-          { title: '任务描述', dataIndex: 'jobDesc', ellipsis: true },
-          { title: 'Cron', dataIndex: 'cron', width: 150, render: (c: string) => <code>{c}</code> },
-          {
-            title: 'Handler',
-            dataIndex: 'executorHandler',
-            ellipsis: true,
-            render: (h: string) => <code>{h}</code>,
-          },
-          { title: '路由策略', dataIndex: 'routeStrategy', width: 115 },
+          { title: 'ID', dataIndex: 'id', width: 56 },
           {
             title: '状态',
             dataIndex: 'enabled',
-            width: 85,
+            width: 66,
             render: (en: boolean, rec) =>
               canWrite ? (
                 <Switch
@@ -377,11 +360,82 @@ export const JobsPage: React.FC<{
               ),
           },
           {
+            title: 'AppName',
+            dataIndex: 'appName',
+            width: 138,
+            ellipsis: { showTitle: false },
+            render: (v: string) => (
+              <Tooltip title={v}>
+                <Text ellipsis style={{ maxWidth: '100%', display: 'block' }}>
+                  {v}
+                </Text>
+              </Tooltip>
+            ),
+          },
+          {
+            title: '类型',
+            dataIndex: 'executorType',
+            width: 74,
+            render: (v: string) => (
+              <Tag color="blue" style={TAG_NO_MARGIN}>
+                {v || 'xxl'}
+              </Tag>
+            ),
+          },
+          {
+            title: '任务描述',
+            dataIndex: 'jobDesc',
+            ellipsis: { showTitle: false },
+            render: (v: string) => (
+              <Tooltip title={v}>
+                <Text ellipsis style={{ maxWidth: '100%', display: 'block' }}>
+                  {v || '-'}
+                </Text>
+              </Tooltip>
+            ),
+          },
+          {
+            title: 'Cron',
+            dataIndex: 'cron',
+            width: 128,
+            ellipsis: { showTitle: false },
+            render: (c: string) => (
+              <Tooltip title={c}>
+                <code style={{ fontSize: 12, whiteSpace: 'nowrap' }}>{c}</code>
+              </Tooltip>
+            ),
+          },
+          {
+            title: 'Handler',
+            dataIndex: 'executorHandler',
+            ellipsis: { showTitle: false },
+            render: (h: string) => (
+              <Tooltip title={h}>
+                <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                  {h}
+                </Text>
+              </Tooltip>
+            ),
+          },
+          {
+            title: '路由策略',
+            dataIndex: 'routeStrategy',
+            width: 96,
+            ellipsis: { showTitle: false },
+            render: (v: string) => (
+              <Tooltip title={v}>
+                <Text ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                  {v}
+                </Text>
+              </Tooltip>
+            ),
+          },
+          {
             title: '操作',
-            width: 210,
+            width: 188,
             fixed: 'right',
             render: (_, rec) => (
-              <Space size="small">
+              <Space size={4} wrap={false}>
                 {canTrigger && (
                   <Button
                     size="small"

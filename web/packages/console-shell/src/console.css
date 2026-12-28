@@ -10,3 +10,8 @@
 .ant-table-tbody > tr.rj-log-row-failed > td.ant-table-cell:first-child {
   box-shadow: inset 3px 0 0 #ff4d4f;
 }
+
+.rj-single-line-table .ant-table-thead > tr > th,
+.rj-single-line-table .ant-table-tbody > tr > td {
+  white-space: nowrap;
+}
