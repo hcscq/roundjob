@@ -32,6 +32,7 @@ import {
   TAG_NO_MARGIN,
   formatDateTime,
   handleStatusMeta,
+  logOutcomeMeta,
   triggerStatusMeta,
 } from '../utils';
 import type { JobLogRecord, PluginEntry, PluginManifestResponse, StatsResponse } from '../types';
@@ -174,7 +175,7 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
           </Card>
         </Col>
         <Col xs={12} sm={8} xl={4}>
-          <Card size="small" hoverable onClick={() => onNavigate('/logs')}>
+          <Card size="small" hoverable onClick={() => onNavigate('/logs?status=failed')}>
             <Statistic
               title="24h 触发次数"
               value={stats?.triggers24h ?? 0}
@@ -183,7 +184,7 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
           </Card>
         </Col>
         <Col xs={12} sm={8} xl={4}>
-          <Card size="small" hoverable onClick={() => onNavigate('/logs')}>
+          <Card size="small" hoverable onClick={() => onNavigate('/logs?status=failed')}>
             <Statistic
               title="24h 失败次数"
               value={stats?.failures24h ?? 0}
@@ -410,64 +411,102 @@ export const DashboardPage: React.FC<{ manifest: PluginManifestResponse; onNavig
               size="small"
               loading={loading}
               pagination={false}
-              scroll={{ x: 'max-content' }}
+              scroll={{ x: 540 }}
+              rowClassName={(r) => (logOutcomeMeta(r).isFailure ? 'rj-log-row-failed' : '')}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无调度记录" />,
               }}
               dataSource={logs}
               columns={[
-                { title: 'ID', dataIndex: 'id', width: 64 },
+                {
+                  title: '状态',
+                  key: 'status',
+                  width: 116,
+                  render: (_, r) => {
+                    const outcome = logOutcomeMeta(r);
+                    const tMeta = triggerStatusMeta(r.triggerCode);
+                    const hMeta = handleStatusMeta(r.handleCode, r.triggerCode);
+                    const tip = (
+                      <div style={{ fontSize: 12 }}>
+                        <div>
+                          触发状态: {tMeta.label}
+                          {r.triggerMsg ? ` — ${r.triggerMsg}` : ''}
+                        </div>
+                        <div>
+                          执行状态: {hMeta.label}
+                          {r.handleMsg ? ` — ${r.handleMsg}` : ''}
+                        </div>
+                      </div>
+                    );
+                    return (
+                      <Tooltip title={tip}>
+                        <Tag color={outcome.color} style={TAG_NO_MARGIN}>
+                          {outcome.label}
+                        </Tag>
+                      </Tooltip>
+                    );
+                  },
+                },
+                {
+                  title: '任务',
+                  key: 'task',
+                  ellipsis: { showTitle: false },
+                  render: (_, r) => {
+                    const outcome = logOutcomeMeta(r);
+                    return (
+                      <div style={{ minWidth: 0, lineHeight: 1.35 }}>
+                        <Tooltip title={r.executorHandler}>
+                          <Text code ellipsis style={{ maxWidth: '100%', display: 'block', fontSize: 12 }}>
+                            {r.executorHandler}
+                          </Text>
+                        </Tooltip>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2, minWidth: 0 }}>
+                          <Text type="secondary" ellipsis style={{ fontSize: 12, minWidth: 0 }}>
+                            #{r.id} · {r.appName}
+                          </Text>
+                          <Tag
+                            style={{
+                              ...TAG_NO_MARGIN,
+                              fontSize: 11,
+                              lineHeight: '16px',
+                              paddingInline: 5,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {r.executorType || 'xxl'}
+                          </Tag>
+                        </div>
+                        {outcome.isFailure && outcome.summaryMsg ? (
+                          <Tooltip title={outcome.summaryMsg}>
+                            <Text
+                              type="danger"
+                              ellipsis
+                              style={{ fontSize: 11, display: 'block', marginTop: 2, cursor: 'pointer' }}
+                              onClick={() => setActiveLog(r)}
+                            >
+                              {outcome.summaryMsg}
+                            </Text>
+                          </Tooltip>
+                        ) : null}
+                      </div>
+                    );
+                  },
+                },
                 {
                   title: '触发时间',
                   dataIndex: 'triggerTime',
-                  width: 155,
-                  render: (v: string) => formatDateTime(v),
-                },
-                { title: 'AppName', dataIndex: 'appName', ellipsis: true },
-                {
-                  title: '执行器',
-                  dataIndex: 'executorType',
-                  width: 88,
-                  render: (v: string) => <Tag style={TAG_NO_MARGIN}>{v || 'xxl'}</Tag>,
-                },
-                {
-                  title: 'Handler',
-                  dataIndex: 'executorHandler',
-                  ellipsis: true,
-                  render: (v: string) => <code>{v}</code>,
-                },
-                {
-                  title: '触发',
-                  dataIndex: 'triggerCode',
-                  width: 96,
-                  render: (c: number, r) => {
-                    const meta = triggerStatusMeta(c);
-                    const tag = (
-                      <Tag color={meta.color} style={TAG_NO_MARGIN}>
-                        {meta.label}
-                      </Tag>
-                    );
-                    return r.triggerMsg ? <Tooltip title={r.triggerMsg}>{tag}</Tooltip> : tag;
-                  },
-                },
-                {
-                  title: '执行',
-                  dataIndex: 'handleCode',
-                  width: 96,
-                  render: (c: number, r) => {
-                    const meta = handleStatusMeta(c);
-                    const tag = (
-                      <Tag color={meta.color} style={TAG_NO_MARGIN}>
-                        {meta.label}
-                      </Tag>
-                    );
-                    return r.handleMsg ? <Tooltip title={r.handleMsg}>{tag}</Tooltip> : tag;
-                  },
+                  width: 146,
+                  render: (v: string) => (
+                    <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', fontSize: 12 }}>
+                      {formatDateTime(v)}
+                    </span>
+                  ),
                 },
                 {
                   title: '操作',
                   key: 'action',
-                  width: 72,
+                  width: 64,
+                  fixed: 'right',
                   render: (_, r) => (
                     <Button
                       size="small"

@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import type { JobLogRecord } from './types';
 
 export const TAG_NO_MARGIN: CSSProperties = { marginInlineEnd: 0 };
 
@@ -45,10 +46,106 @@ export function triggerStatusMeta(code: number): { color: string; label: string 
   return { color: 'red', label: `失败 (${code})` };
 }
 
-export function handleStatusMeta(code: number): { color: string; label: string } {
+export function handleStatusMeta(code: number, triggerCode?: number): { color: string; label: string } {
+  if (triggerCode !== undefined && triggerCode !== 0 && triggerCode !== 200 && code === 0) {
+    return { color: 'default', label: '未执行' };
+  }
   if (code === 0) return { color: 'processing', label: '执行中' };
   if (code === 200) return { color: 'green', label: '成功 (200)' };
+  if (code === 502) return { color: 'red', label: '超时 (502)' };
   return { color: 'red', label: `失败 (${code})` };
+}
+
+export type LogOutcomeKind =
+  | 'trigger_failed'
+  | 'timeout'
+  | 'handle_failed'
+  | 'success'
+  | 'pending'
+  | 'running';
+
+export interface LogOutcomeMeta {
+  kind: LogOutcomeKind;
+  color: string;
+  label: string;
+  shortLabel: string;
+  isFailure: boolean;
+  isRunning: boolean;
+  summaryMsg: string;
+}
+
+export function logOutcomeMeta(
+  log: Pick<JobLogRecord, 'triggerCode' | 'triggerMsg' | 'handleCode' | 'handleMsg'>,
+): LogOutcomeMeta {
+  const triggerCode = log.triggerCode ?? 0;
+  const handleCode = log.handleCode ?? 0;
+  const triggerMsg = (log.triggerMsg || '').trim();
+  const handleMsg = (log.handleMsg || '').trim();
+
+  if (triggerCode !== 0 && triggerCode !== 200) {
+    return {
+      kind: 'trigger_failed',
+      color: 'red',
+      label: `触发失败 (${triggerCode})`,
+      shortLabel: '触发失败',
+      isFailure: true,
+      isRunning: false,
+      summaryMsg: triggerMsg || handleMsg,
+    };
+  }
+  if (handleCode === 502) {
+    return {
+      kind: 'timeout',
+      color: 'red',
+      label: '执行超时 (502)',
+      shortLabel: '超时',
+      isFailure: true,
+      isRunning: false,
+      summaryMsg: handleMsg || triggerMsg || 'execution timeout',
+    };
+  }
+  if (handleCode !== 0 && handleCode !== 200) {
+    return {
+      kind: 'handle_failed',
+      color: 'red',
+      label: `执行失败 (${handleCode})`,
+      shortLabel: '执行失败',
+      isFailure: true,
+      isRunning: false,
+      summaryMsg: handleMsg || triggerMsg,
+    };
+  }
+  if (triggerCode === 200 && handleCode === 200) {
+    return {
+      kind: 'success',
+      color: 'green',
+      label: '成功',
+      shortLabel: '成功',
+      isFailure: false,
+      isRunning: false,
+      summaryMsg: handleMsg,
+    };
+  }
+  if (triggerCode === 0 && handleCode === 0) {
+    return {
+      kind: 'pending',
+      color: 'blue',
+      label: '待触发',
+      shortLabel: '待触发',
+      isFailure: false,
+      isRunning: false,
+      summaryMsg: triggerMsg,
+    };
+  }
+  return {
+    kind: 'running',
+    color: 'processing',
+    label: '执行中',
+    shortLabel: '执行中',
+    isFailure: false,
+    isRunning: true,
+    summaryMsg: handleMsg,
+  };
 }
 
 export async function validateJSONObjectText(_rule: unknown, raw?: string): Promise<void> {

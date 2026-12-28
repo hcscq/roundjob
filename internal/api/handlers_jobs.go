@@ -1040,6 +1040,15 @@ func (s *Server) listLogs(w http.ResponseWriter, r *http.Request) {
 		n := queryInt(r, "handleCode", 0)
 		f.HandleCode = &n
 	}
+	if status := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status"))); status != "" {
+		switch status {
+		case "running", "success", "failed":
+			f.Status = status
+		default:
+			writeErr(w, http.StatusBadRequest, "invalid status (expected running, success, or failed)")
+			return
+		}
+	}
 	p, isActive := s.currentPrincipal(r)
 	baseRead, err := s.repo.HasPermission(r.Context(), p.Role, "job:read")
 	if err != nil {

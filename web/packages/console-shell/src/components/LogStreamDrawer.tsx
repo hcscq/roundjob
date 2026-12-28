@@ -21,7 +21,15 @@ import {
   StopOutlined,
 } from '@ant-design/icons';
 import { ApiError, requestJSON, streamSSE } from '../api';
-import { TAG_NO_MARGIN, formatDateTime, formatDuration, stripAnsi } from '../utils';
+import {
+  TAG_NO_MARGIN,
+  formatDateTime,
+  formatDuration,
+  handleStatusMeta,
+  logOutcomeMeta,
+  stripAnsi,
+  triggerStatusMeta,
+} from '../utils';
 import type { ExecutorInfo, JobLogRecord, LogChunk, PluginManifestResponse } from '../types';
 
 const { Text } = Typography;
@@ -73,7 +81,8 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   const preRef = useRef<HTMLPreElement | null>(null);
 
   const canTrigger = manifest ? Boolean(manifest.capabilities?.['job:trigger']) : true;
-  const isRunning = log?.handleCode === 0;
+  const outcome = log ? logOutcomeMeta(log) : null;
+  const isRunning = Boolean(outcome?.isRunning);
 
   const visibleLines = useMemo(() => {
     const q = keyword.trim().toLowerCase();
@@ -262,6 +271,11 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
         log ? (
           <Space wrap size={6}>
             <span>执行日志 #{log.id}</span>
+            {outcome ? (
+              <Tag color={outcome.color} style={TAG_NO_MARGIN}>
+                {outcome.label}
+              </Tag>
+            ) : null}
             <Tag color="geekblue" style={TAG_NO_MARGIN}>
               {log.executorType || 'xxl'}
             </Tag>
@@ -331,6 +345,29 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             <Descriptions.Item label="执行节点">{log.executorAddress || '-'}</Descriptions.Item>
             <Descriptions.Item label="触发时间">{formatDateTime(log.triggerTime)}</Descriptions.Item>
             <Descriptions.Item label="耗时">{formatDuration(log.triggerTime, log.handleTime)}</Descriptions.Item>
+            <Descriptions.Item label="状态" span={2}>
+              <Space wrap size={8}>
+                <span>
+                  <Text type="secondary" style={{ fontSize: 12, marginRight: 4 }}>
+                    触发:
+                  </Text>
+                  <Tag color={triggerStatusMeta(log.triggerCode).color} style={TAG_NO_MARGIN}>
+                    {triggerStatusMeta(log.triggerCode).label}
+                  </Tag>
+                </span>
+                <span>
+                  <Text type="secondary" style={{ fontSize: 12, marginRight: 4 }}>
+                    执行:
+                  </Text>
+                  <Tag
+                    color={handleStatusMeta(log.handleCode, log.triggerCode).color}
+                    style={TAG_NO_MARGIN}
+                  >
+                    {handleStatusMeta(log.handleCode, log.triggerCode).label}
+                  </Tag>
+                </span>
+              </Space>
+            </Descriptions.Item>
             {log.executorParam ? (
               <Descriptions.Item label="任务参数" span={2}>
                 <Text code copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>
@@ -340,14 +377,20 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             ) : null}
             {log.triggerMsg ? (
               <Descriptions.Item label="调度回执" span={2}>
-                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}>
+                <Text
+                  type={log.triggerCode !== 0 && log.triggerCode !== 200 ? 'danger' : 'secondary'}
+                  style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}
+                >
                   {log.triggerMsg}
                 </Text>
               </Descriptions.Item>
             ) : null}
             {log.handleMsg ? (
               <Descriptions.Item label="执行回执" span={2}>
-                <Text type="secondary" style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}>
+                <Text
+                  type={log.handleCode !== 0 && log.handleCode !== 200 ? 'danger' : 'secondary'}
+                  style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}
+                >
                   {log.handleMsg}
                 </Text>
               </Descriptions.Item>

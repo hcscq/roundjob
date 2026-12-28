@@ -296,6 +296,105 @@ func jsonNumber(n int64) string {
 	return string(b)
 }
 
+func TestListLogsStatusFilter(t *testing.T) {
+	repo := mem.New()
+	cfg := config.Config{
+		Env: "development", HTTPAddr: ":0", AccessToken: "sekret",
+		Timezone: "UTC", InstanceID: "api-status-test",
+		SessionTTL: time.Hour, AdminUser: "admin", AdminPassword: "s3cret-pass",
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := auth.Bootstrap(context.Background(), repo, cfg, logger); err != nil {
+		t.Fatal(err)
+	}
+	secret, _ := cfg.EffectiveSessionSecret()
+	authn := auth.New(repo, secret, time.Hour)
+	srv := New(Dependencies{Config: cfg, Logger: logger, Repo: repo, Metrics: metrics.New(), Auth: authn})
+	admin := httptest.NewServer(srv.Handler())
+	t.Cleanup(admin.Close)
+
+	now := time.Now().UTC()
+	baseMs := now.UnixMilli()
+	seed := []store.JobLog{
+		{
+			JobID: 1, AppName: "app-a", ExecutorHandler: "h-ok",
+			TriggerTime: now, TriggerTimeMs: baseMs + 1,
+			TriggerCode: 200, TriggerMsg: "ok", HandleCode: 200, HandleMsg: "done",
+		},
+		{
+			JobID: 2, AppName: "app-a", ExecutorHandler: "h-run",
+			TriggerTime: now, TriggerTimeMs: baseMs + 2,
+			TriggerCode: 200, TriggerMsg: "dispatched", HandleCode: 0,
+		},
+		{
+			JobID: 3, AppName: "app-a", ExecutorHandler: "h-trig-fail",
+			TriggerTime: now, TriggerTimeMs: baseMs + 3,
+			TriggerCode: 500, TriggerMsg: "no online node", HandleCode: 0,
+		},
+		{
+			JobID: 4, AppName: "app-a", ExecutorHandler: "h-exec-fail",
+			TriggerTime: now, TriggerTimeMs: baseMs + 4,
+			TriggerCode: 200, TriggerMsg: "ok", HandleCode: 500, HandleMsg: "boom",
+		},
+		{
+			JobID: 5, AppName: "app-a", ExecutorHandler: "h-timeout",
+			TriggerTime: now, TriggerTimeMs: baseMs + 5,
+			TriggerCode: 200, TriggerMsg: "ok", HandleCode: 502, HandleMsg: "execution timeout",
+		},
+	}
+	var seeded []store.JobLog
+	for _, row := range seed {
+		inserted, err := repo.InsertLog(context.Background(), row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seeded = append(seeded, inserted)
+	}
+
+	token := login(t, admin.URL, "admin", "s3cret-pass")
+
+	type listResp struct {
+		Items []store.JobLog `json:"items"`
+		Total int            `json:"total"`
+	}
+	checkIDs := func(query string, want []int64) {
+		t.Helper()
+		var resp listResp
+		getJSON(t, admin.URL+"/api/logs?"+query, token, &resp)
+		if resp.Total != len(want) || len(resp.Items) != len(want) {
+			t.Fatalf("%s: want %d items (%v), got total=%d len=%d", query, len(want), want, resp.Total, len(resp.Items))
+		}
+		got := make([]int64, len(resp.Items))
+		for i, it := range resp.Items {
+			got[i] = it.ID
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("%s: want IDs %v, got %v", query, want, got)
+			}
+		}
+	}
+
+	checkIDs("status=failed", []int64{seeded[4].ID, seeded[3].ID, seeded[2].ID})
+	checkIDs("status=running", []int64{seeded[1].ID})
+	checkIDs("status=success", []int64{seeded[0].ID})
+	checkIDs("handleCode=502", []int64{seeded[4].ID})
+	checkIDs("triggerCode=500", []int64{seeded[2].ID})
+
+	st, raw := do(t, http.MethodGet, admin.URL+"/api/logs?status=bogus", token, nil)
+	if st != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid status, got %d %s", st, raw)
+	}
+
+	var statsResp struct {
+		Failures24h int `json:"failures24h"`
+	}
+	getJSON(t, admin.URL+"/api/stats", token, &statsResp)
+	if statsResp.Failures24h != 3 {
+		t.Fatalf("expected failures24h=3, got %d", statsResp.Failures24h)
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

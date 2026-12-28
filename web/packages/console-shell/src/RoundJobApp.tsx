@@ -56,6 +56,7 @@ import { GrantsPage } from './pages/GrantsPage';
 import { UsersPage } from './pages/UsersPage';
 import { AuditLogsPage } from './pages/AuditLogsPage';
 import { TAG_NO_MARGIN } from './utils';
+import './console.css';
 import type {
   AuthProviderMeta,
   ConsoleBranding,
@@ -132,6 +133,18 @@ const BrandMark: React.FC = () => (
   </svg>
 );
 
+function parseRoute(raw: string): { pathname: string; search: string } {
+  const str = (raw || '/').trim() || '/';
+  const qIdx = str.indexOf('?');
+  if (qIdx < 0) {
+    return { pathname: str || '/', search: '' };
+  }
+  return {
+    pathname: str.slice(0, qIdx) || '/',
+    search: str.slice(qIdx),
+  };
+}
+
 export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], branding }) => {
   const [providers, setProviders] = useState<AuthProviderMeta[]>([]);
   const [manifest, setManifest] = useState<PluginManifestResponse | null>(null);
@@ -141,6 +154,10 @@ export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], bra
   const [currentPath, setCurrentPath] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.pathname || '/' : '/',
   );
+  const [currentSearch, setCurrentSearch] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.search || '' : '',
+  );
+  const [navSeq, setNavSeq] = useState(0);
   const [pendingOpenLog, setPendingOpenLog] = useState<JobLogRecord | null>(null);
 
   const brandTitle = branding?.title || 'RoundJob';
@@ -150,16 +167,37 @@ export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], bra
   useEffect(() => {
     const onPop = () => {
       setCurrentPath(window.location.pathname || '/');
+      setCurrentSearch(window.location.search || '');
+      setNavSeq((s) => s + 1);
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const navigate = (path: string) => {
-    if (typeof window !== 'undefined' && window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
+    const { pathname, search } = parseRoute(path);
+    const nextUrl = `${pathname}${search}`;
+    if (typeof window !== 'undefined') {
+      const curUrl = `${window.location.pathname || '/'}${window.location.search || ''}`;
+      if (curUrl !== nextUrl) {
+        window.history.pushState({}, '', nextUrl);
+      }
     }
-    setCurrentPath(path);
+    setCurrentPath(pathname);
+    setCurrentSearch(search);
+    setNavSeq((s) => s + 1);
+  };
+
+  const syncSearch = (nextSearch: string) => {
+    const normalized = nextSearch && !nextSearch.startsWith('?') ? `?${nextSearch}` : nextSearch;
+    if (typeof window !== 'undefined') {
+      const curUrl = `${window.location.pathname || '/'}${window.location.search || ''}`;
+      const nextUrl = `${currentPath}${normalized}`;
+      if (curUrl !== nextUrl) {
+        window.history.replaceState({}, '', nextUrl);
+      }
+    }
+    setCurrentSearch(normalized);
   };
 
   const bootstrap = async () => {
@@ -482,7 +520,15 @@ export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], bra
           />
         );
       case '/logs':
-        return <LogsPage manifest={manifest} initialOpenLog={pendingOpenLog} />;
+        return (
+          <LogsPage
+            manifest={manifest}
+            initialOpenLog={pendingOpenLog}
+            search={currentSearch}
+            navSeq={navSeq}
+            onSyncSearch={syncSearch}
+          />
+        );
       case '/plugins/wsagent/nodes':
         return <AgentsPage manifest={manifest} />;
       case '/clusters':

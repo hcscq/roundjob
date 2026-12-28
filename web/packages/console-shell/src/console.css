@@ -1,0 +1,12 @@
+.ant-table-tbody > tr.rj-log-row-failed > td.ant-table-cell {
+  background-color: #fff2f0 !important;
+}
+
+.ant-table-tbody > tr.rj-log-row-failed.ant-table-row:hover > td.ant-table-cell,
+.ant-table-tbody > tr.rj-log-row-failed > td.ant-table-cell-row-hover {
+  background-color: #ffebe8 !important;
+}
+
+.ant-table-tbody > tr.rj-log-row-failed > td.ant-table-cell:first-child {
+  box-shadow: inset 3px 0 0 #ff4d4f;
+}

@@ -165,6 +165,7 @@ type AuditFilter struct {
 type LogFilter struct {
 	JobID       int64
 	AppName     string
+	Status      string // "", "running", "success", "failed"
 	TriggerCode *int
 	HandleCode  *int
 	Page        int

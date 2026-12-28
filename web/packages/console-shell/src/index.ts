@@ -12,8 +12,10 @@ export {
   formatDuration,
   triggerStatusMeta,
   handleStatusMeta,
+  logOutcomeMeta,
   validateJSONObjectText,
   stripAnsi,
   formatJSONText,
 } from './utils';
+export type { LogOutcomeKind, LogOutcomeMeta } from './utils';
 export type * from './types';

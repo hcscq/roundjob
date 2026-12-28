@@ -668,6 +668,14 @@ func (s *Store) ListLogs(ctx context.Context, f store.LogFilter) ([]store.JobLog
 	if f.HandleCode != nil {
 		add("handle_code=$%d", *f.HandleCode)
 	}
+	switch f.Status {
+	case "failed":
+		where = append(where, "(trigger_code NOT IN (0, 200) OR handle_code NOT IN (0, 200))")
+	case "success":
+		where = append(where, "(trigger_code = 200 AND handle_code = 200)")
+	case "running":
+		where = append(where, "(trigger_code IN (0, 200) AND handle_code = 0)")
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM job_logs WHERE `+clause, args...).Scan(&total); err != nil {
@@ -942,7 +950,7 @@ func (s *Store) Stats(ctx context.Context, since time.Time) (store.Stats, error)
 		(SELECT count(*) FROM jobs),
 		(SELECT count(*) FROM jobs WHERE enabled),
 		(SELECT count(*) FROM job_logs WHERE trigger_time >= $1),
-		(SELECT count(*) FROM job_logs WHERE trigger_time >= $1 AND (trigger_code >= 500 OR handle_code >= 500))`, since).
+		(SELECT count(*) FROM job_logs WHERE trigger_time >= $1 AND (trigger_code NOT IN (0, 200) OR handle_code NOT IN (0, 200)))`, since).
 		Scan(&st.Apps, &st.Jobs, &st.EnabledJobs, &st.Triggers24h, &st.Failures24h)
 	return st, err
 }

@@ -548,6 +548,20 @@ func (s *Store) ListLogs(_ context.Context, f store.LogFilter) ([]store.JobLog, 
 		if f.HandleCode != nil && l.HandleCode != *f.HandleCode {
 			continue
 		}
+		switch f.Status {
+		case "failed":
+			if (l.TriggerCode == 0 || l.TriggerCode == 200) && (l.HandleCode == 0 || l.HandleCode == 200) {
+				continue
+			}
+		case "success":
+			if l.TriggerCode != 200 || l.HandleCode != 200 {
+				continue
+			}
+		case "running":
+			if (l.TriggerCode != 0 && l.TriggerCode != 200) || l.HandleCode != 0 {
+				continue
+			}
+		}
 		all = append(all, l)
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
@@ -805,7 +819,7 @@ func (s *Store) Stats(_ context.Context, since time.Time) (store.Stats, error) {
 			continue
 		}
 		st.Triggers24h++
-		if l.TriggerCode >= 500 || l.HandleCode >= 500 {
+		if (l.TriggerCode != 0 && l.TriggerCode != 200) || (l.HandleCode != 0 && l.HandleCode != 200) {
 			st.Failures24h++
 		}
 	}
