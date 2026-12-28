@@ -31,9 +31,11 @@ type FieldSchema struct {
 	Pattern        string    `json:"pattern,omitempty"`
 	Enum           []string  `json:"enum,omitempty"`
 	Default        any       `json:"default,omitempty"`
-	Description    string    `json:"description,omitempty"`
-	Sensitive      bool      `json:"sensitive,omitempty"`
-	TimeWindowRole string    `json:"timeWindowRole,omitempty"` // "start" | "end" | "lookback_days"
+	Description     string    `json:"description,omitempty"`
+	Sensitive       bool      `json:"sensitive,omitempty"`
+	TimeWindowRole  string    `json:"timeWindowRole,omitempty"` // "start" | "end" | "lookback_days"
+	OptionsEndpoint string    `json:"optionsEndpoint,omitempty"`
+	AllowCustom     bool      `json:"allowCustom,omitempty"`
 }
 
 // ParamSchema is the single source of truth for task parameter rendering and validation.
@@ -81,6 +83,9 @@ func fieldToJSONSchema(f FieldSchema) map[string]any {
 	}
 	if f.Sensitive {
 		prop["writeOnly"] = true
+	}
+	if f.OptionsEndpoint != "" {
+		prop["x-options-endpoint"] = f.OptionsEndpoint
 	}
 	switch f.Type {
 	case FieldInt:

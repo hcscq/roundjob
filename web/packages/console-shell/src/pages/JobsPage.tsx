@@ -27,6 +27,7 @@ import type {
   AppRecord,
   JobLogRecord,
   JobRecord,
+  ParamSchema,
   PluginManifestResponse,
   TaskDescriptor,
   TriggerSpecResponse,
@@ -64,6 +65,8 @@ export const JobsPage: React.FC<{
   const [form] = Form.useForm();
   const [nextTimes, setNextTimes] = useState<string[]>([]);
   const watchExecType = Form.useWatch('executorType', form);
+  const watchHandler = Form.useWatch('executorHandler', form);
+  const watchParamsSchemaText = Form.useWatch('paramsSchemaText', form);
 
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [triggerSpec, setTriggerSpec] = useState<TriggerSpecResponse | null>(null);
@@ -141,11 +144,39 @@ export const JobsPage: React.FC<{
     if ((curTimeout === undefined || curTimeout === 60) && found.capabilities?.defaultTimeoutSec) {
       form.setFieldValue('executorTimeout', found.capabilities.defaultTimeoutSec);
     }
-    const curSchema = String(form.getFieldValue('paramsSchemaText') || '').trim();
-    if ((!curSchema || curSchema === '{}') && found.paramsSchema) {
-      form.setFieldValue('paramsSchemaText', JSON.stringify(found.paramsSchema, null, 2));
-    }
   };
+
+  const matchedCatalogDescriptor = useMemo(() => {
+    const handlerName = String(watchHandler || '').trim();
+    if (!handlerName) return undefined;
+    return (manifest.catalog || []).find(
+      (c) => c.handler === handlerName && (!watchExecType || c.executorType === watchExecType),
+    );
+  }, [manifest.catalog, watchExecType, watchHandler]);
+
+  const { effectiveFormSchema, hasCustomSchema } = useMemo(() => {
+    const raw = String(watchParamsSchemaText || '').trim();
+    if (raw && raw !== '{}') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          return {
+            effectiveFormSchema: parsed as ParamSchema,
+            hasCustomSchema: true,
+          };
+        }
+      } catch {
+        return {
+          effectiveFormSchema: matchedCatalogDescriptor?.paramsSchema,
+          hasCustomSchema: true,
+        };
+      }
+    }
+    return {
+      effectiveFormSchema: matchedCatalogDescriptor?.paramsSchema,
+      hasCustomSchema: false,
+    };
+  }, [watchParamsSchemaText, matchedCatalogDescriptor]);
 
   const openCreate = () => {
     setEditing(null);
@@ -181,7 +212,7 @@ export const JobsPage: React.FC<{
     setEditOpen(true);
   };
 
-  const formatFieldJSON = (fieldName: 'executorParam' | 'policyJsonText' | 'paramsSchemaText') => {
+  const formatFieldJSON = (fieldName: 'policyJsonText' | 'paramsSchemaText') => {
     const raw = String(form.getFieldValue(fieldName) || '');
     const { formatted, ok } = formatJSONText(raw);
     if (!ok) {
@@ -586,15 +617,31 @@ export const JobsPage: React.FC<{
           <Form.Item
             name="executorParam"
             label={
-              <Space size={8}>
+              <Space size={8} wrap>
                 <span>默认任务参数</span>
-                <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => formatFieldJSON('executorParam')}>
-                  格式化 JSON
-                </Button>
+                {matchedCatalogDescriptor ? (
+                  <Tag color={hasCustomSchema ? 'gold' : 'blue'} style={TAG_NO_MARGIN}>
+                    {hasCustomSchema ? '自定义 Schema 快照' : '已继承目录契约'}
+                  </Tag>
+                ) : null}
               </Space>
             }
+            rules={[
+              {
+                validator: async (_rule, raw?: string) => {
+                  if (effectiveFormSchema?.fields?.length && raw && raw.trim()) {
+                    await validateJSONObjectText(_rule, raw);
+                  }
+                },
+              },
+            ]}
           >
-            <Input.TextArea rows={3} placeholder='{"region":"ap","days":3}' style={{ fontFamily: 'monospace' }} />
+            <SchemaForm
+              schema={effectiveFormSchema}
+              supportsParams={matchedCatalogDescriptor?.capabilities?.supportsParams ?? true}
+              supportsDryRun={matchedCatalogDescriptor?.capabilities?.supportsDryRun ?? true}
+              applyDefaultsOnMount={false}
+            />
           </Form.Item>
 
           <Collapse
@@ -642,12 +689,31 @@ export const JobsPage: React.FC<{
                       name="paramsSchemaText"
                       style={{ marginBottom: 0 }}
                       label={
-                        <Space size={8}>
+                        <Space size={8} wrap>
                           <span>Params Schema JSON</span>
                           <Button size="small" type="link" style={{ padding: 0, height: 'auto' }} onClick={() => formatFieldJSON('paramsSchemaText')}>
                             格式化
                           </Button>
+                          {matchedCatalogDescriptor && hasCustomSchema ? (
+                            <Button
+                              size="small"
+                              type="link"
+                              style={{ padding: 0, height: 'auto' }}
+                              onClick={() => form.setFieldValue('paramsSchemaText', '{}')}
+                            >
+                              重置为目录默认 {'{}'}
+                            </Button>
+                          ) : null}
                         </Space>
+                      }
+                      extra={
+                        matchedCatalogDescriptor ? (
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            {hasCustomSchema
+                              ? '当前任务配置了自定义 Schema 快照，会覆盖插件目录默认定义；清空为 {} 可自动继承目录更新。'
+                              : '当前为 {}，自动继承插件目录契约（插件升级后自动同步最新表单与下拉选项）。'}
+                          </Text>
+                        ) : undefined
                       }
                       rules={[{ validator: validateJSONObjectText }]}
                     >

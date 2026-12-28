@@ -54,8 +54,37 @@ func ParseParamSchema(raw []byte) (ParamSchema, error) {
 				return ParamSchema{}, fmt.Errorf("field %q invalid pattern: %w", f.Key, err)
 			}
 		}
+		if f.OptionsEndpoint != "" {
+			if err := validateOptionsEndpoint(f.OptionsEndpoint); err != nil {
+				return ParamSchema{}, fmt.Errorf("field %q invalid optionsEndpoint: %w", f.Key, err)
+			}
+		}
 	}
 	return s, nil
+}
+
+func validateOptionsEndpoint(ep string) error {
+	if ep == "" {
+		return nil
+	}
+	if strings.TrimSpace(ep) != ep {
+		return fmt.Errorf("cannot contain leading or trailing whitespace")
+	}
+	for _, r := range ep {
+		if r < 0x20 || r == 0x7f || r == ' ' || r == '\t' {
+			return fmt.Errorf("cannot contain whitespace or control characters")
+		}
+	}
+	if !strings.HasPrefix(ep, "/api/") {
+		return fmt.Errorf("must be a same-origin /api/ path")
+	}
+	if strings.HasPrefix(ep, "//") {
+		return fmt.Errorf("protocol-relative path is forbidden")
+	}
+	if strings.Contains(ep, "://") || strings.Contains(ep, "..") || strings.Contains(ep, `\`) {
+		return fmt.Errorf("contains disallowed URL scheme or path traversal sequence")
+	}
+	return nil
 }
 
 // ValidateParams enforces task capabilities, declarative ParamSchema types,

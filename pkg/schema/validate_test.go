@@ -151,3 +151,59 @@ func TestDisjointEmptySentinelAlwaysRejected(t *testing.T) {
 		t.Fatal("expected ValidateParams to explicitly reject DisjointEmptySentinel")
 	}
 }
+
+func TestParseParamSchemaOptionsEndpoint(t *testing.T) {
+	validJSON := `{
+		"version": "1",
+		"fields": [
+			{
+				"key": "targets",
+				"label": "Targets",
+				"type": "string_list",
+				"optionsEndpoint": "/api/plugins/sample/options?kind=alpha&limit=500",
+				"allowCustom": true
+			}
+		]
+	}`
+	ps, err := schema.ParseParamSchema([]byte(validJSON))
+	if err != nil {
+		t.Fatalf("expected valid optionsEndpoint schema to parse, got error: %v", err)
+	}
+	if len(ps.Fields) != 1 || ps.Fields[0].OptionsEndpoint != "/api/plugins/sample/options?kind=alpha&limit=500" || !ps.Fields[0].AllowCustom {
+		t.Fatalf("unexpected parsed field: %+v", ps.Fields)
+	}
+
+	js := ps.ToJSONSchema()
+	props, ok := js["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing properties in JSON schema: %+v", js)
+	}
+	targetProp, ok := props["targets"].(map[string]any)
+	if !ok || targetProp["x-options-endpoint"] != "/api/plugins/sample/options?kind=alpha&limit=500" {
+		t.Fatalf("expected x-options-endpoint in ToJSONSchema, got %+v", props["targets"])
+	}
+
+	invalidEndpoints := []string{
+		"https://evil.example.com/api/options",
+		"http://localhost:8080/api/options",
+		"//evil.example.com/api/options",
+		"/api/../secret",
+		"/api/plugins/sample/options?next=https://evil.example.com",
+		"/v1/options",
+		"api/options",
+		" /api/options",
+		"/api/options ",
+		"/api/options\nheader",
+		`/api/plugins\secret`,
+	}
+	for _, ep := range invalidEndpoints {
+		raw, _ := json.Marshal(map[string]any{
+			"fields": []map[string]any{
+				{"key": "targets", "label": "Targets", "type": "string_list", "optionsEndpoint": ep},
+			},
+		})
+		if _, err := schema.ParseParamSchema(raw); err == nil {
+			t.Fatalf("expected invalid optionsEndpoint %q to be rejected", ep)
+		}
+	}
+}

@@ -51,6 +51,14 @@ export interface ExecutorInfo {
   supportsLogStream: boolean;
 }
 
+export interface FieldOption {
+  label: string;
+  value: string;
+  disabled?: boolean;
+  group?: string;
+  description?: string;
+}
+
 export interface FieldSchema {
   key: string;
   aliases?: string[];
@@ -77,6 +85,8 @@ export interface FieldSchema {
   description?: string;
   sensitive?: boolean;
   timeWindowRole?: 'start' | 'end' | 'lookback_days' | string;
+  optionsEndpoint?: string;
+  allowCustom?: boolean;
 }
 
 export interface ParamSchema {
