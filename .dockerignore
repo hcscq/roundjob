@@ -5,3 +5,4 @@ data
 *.out
 coverage.txt
 deploy/helm
+web/node_modules/
