@@ -9,6 +9,7 @@ import {
   Space,
   Switch,
   Tag,
+  Tooltip,
   Typography,
   message,
 } from 'antd';
@@ -44,6 +45,8 @@ export interface LogStreamDrawerProps {
   onChanged?: () => void;
 }
 
+type StreamStatusColor = 'default' | 'processing' | 'green' | 'red';
+
 function executorSupportsLogStream(
   executorType: string | undefined,
   executors?: ExecutorInfo[],
@@ -73,7 +76,15 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
   const [lines, setLines] = useState<string[]>([]);
   const [keyword, setKeyword] = useState('');
   const [statusLabel, setStatusLabel] = useState<string>('');
+  const [statusDetail, setStatusDetail] = useState<string>('');
+  const [statusColor, setStatusColor] = useState<StreamStatusColor>('default');
   const [loading, setLoading] = useState(false);
+
+  const setStreamStatus = (label: string, color: StreamStatusColor = 'default', detail = '') => {
+    setStatusLabel(label);
+    setStatusColor(color);
+    setStatusDetail(detail);
+  };
   const [acting, setActing] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
@@ -130,10 +141,13 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
       if (chunk.toLineNum >= fromLine) {
         fromLineRef.current = chunk.toLineNum + 1;
       }
-      setStatusLabel(chunk.isEnd ? '已完成 (Pull)' : '执行中 (Pull)');
+      setStreamStatus(
+        chunk.isEnd ? '已完成 (Pull)' : '执行中 (Pull)',
+        chunk.isEnd ? 'default' : 'processing',
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setStatusLabel(`拉取失败: ${msg}`);
+      setStreamStatus('拉取失败', 'red', msg);
     } finally {
       setLoading(false);
     }
@@ -144,7 +158,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     stopStream();
     setLines([]);
     fromLineRef.current = 1;
-    setStatusLabel('正在建立 SSE 日志流...');
+    setStreamStatus('正在建立 SSE 日志流...', 'processing');
     setLoading(true);
 
     const ac = new AbortController();
@@ -158,22 +172,27 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
           setLines((prev) => [...prev, ...cleaned]);
         }
         if (evName === 'done' || data.done) {
-          const desc = data.error ? `${data.status || 'done'}: ${data.error}` : data.status || 'done';
-          setStatusLabel(`流结束 (${desc})`);
+          if (data.status === 'failed' || Boolean(data.error)) {
+            setStreamStatus('流结束 (失败)', 'red', data.error || '');
+          } else if (data.status === 'success') {
+            setStreamStatus('流结束 (成功)', 'green');
+          } else {
+            setStreamStatus(`流结束 (${data.status || 'done'})`, 'default', data.error || '');
+          }
           setLoading(false);
           onChanged?.();
         } else {
-          setStatusLabel('实时流订阅中...');
+          setStreamStatus('实时流订阅中...', 'processing');
         }
       },
       onError: (err) => {
         if (err instanceof ApiError && err.status === 501) {
-          setStatusLabel('当前执行器不支持 SSE，已回退到 Pull 拉取模式');
+          setStreamStatus('已回退 Pull 模式', 'default', '当前执行器不支持 SSE，已回退到 Pull 拉取模式');
           setMode('pull');
           void pullLogs(true);
           return;
         }
-        setStatusLabel(`流连接中断: ${err.message}`);
+        setStreamStatus('流连接中断', 'red', err.message);
         setLoading(false);
       },
     }).catch((err) => {
@@ -182,7 +201,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
         setMode('pull');
         void pullLogs(true);
       } else {
-        setStatusLabel(`流连接失败: ${err instanceof Error ? err.message : String(err)}`);
+        setStreamStatus('流连接失败', 'red', err instanceof Error ? err.message : String(err));
         setLoading(false);
       }
     });
@@ -239,6 +258,16 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
     }
   };
 
+  const handleCopyParam = async () => {
+    if (!log?.executorParam) return;
+    try {
+      await navigator.clipboard.writeText(log.executorParam);
+      message.success('已复制任务参数');
+    } catch {
+      message.error('复制失败，请检查浏览器剪贴板权限');
+    }
+  };
+
   const handleCopyLogs = async () => {
     if (visibleLines.length === 0) return;
     try {
@@ -267,10 +296,11 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
       width={860}
       open={open}
       onClose={onClose}
+      styles={{ body: { padding: '16px 20px' } }}
       title={
         log ? (
-          <Space wrap size={6}>
-            <span>执行日志 #{log.id}</span>
+          <Space size={6} wrap={false}>
+            <span style={{ whiteSpace: 'nowrap' }}>执行日志 #{log.id}</span>
             {outcome ? (
               <Tag color={outcome.color} style={TAG_NO_MARGIN}>
                 {outcome.label}
@@ -279,14 +309,13 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             <Tag color="geekblue" style={TAG_NO_MARGIN}>
               {log.executorType || 'xxl'}
             </Tag>
-            <Tag style={TAG_NO_MARGIN}>{log.executorAddress || 'pending'}</Tag>
           </Space>
         ) : (
           '执行日志'
         )
       }
       extra={
-        <Space wrap size={6}>
+        <Space size={6} wrap={false}>
           <Segmented
             size="small"
             value={mode}
@@ -329,7 +358,7 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
       }
     >
       {log && (
-        <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
           <Descriptions
             bordered
             size="small"
@@ -370,57 +399,124 @@ export const LogStreamDrawer: React.FC<LogStreamDrawerProps> = ({
             </Descriptions.Item>
             {log.executorParam ? (
               <Descriptions.Item label="任务参数" span={2}>
-                <Text code copyable style={{ fontSize: 12, wordBreak: 'break-all' }}>
-                  {log.executorParam}
-                </Text>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, minWidth: 0 }}>
+                  <div
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      maxHeight: 72,
+                      overflowY: 'auto',
+                      background: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: 4,
+                      padding: '4px 8px',
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                      lineHeight: 1.45,
+                      whiteSpace: 'pre-wrap',
+                      overflowWrap: 'anywhere',
+                    }}
+                  >
+                    {log.executorParam}
+                  </div>
+                  <Tooltip title="复制任务参数">
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<CopyOutlined />}
+                      style={{ flexShrink: 0 }}
+                      onClick={() => void handleCopyParam()}
+                    />
+                  </Tooltip>
+                </div>
               </Descriptions.Item>
             ) : null}
             {log.triggerMsg ? (
               <Descriptions.Item label="调度回执" span={2}>
-                <Text
-                  type={log.triggerCode !== 0 && log.triggerCode !== 200 ? 'danger' : 'secondary'}
-                  style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}
-                >
-                  {log.triggerMsg}
-                </Text>
+                <div style={{ maxHeight: 88, overflowY: 'auto' }}>
+                  <Text
+                    type={log.triggerCode !== 0 && log.triggerCode !== 200 ? 'danger' : 'secondary'}
+                    style={{ fontFamily: 'monospace', fontSize: 12, overflowWrap: 'anywhere' }}
+                  >
+                    {log.triggerMsg}
+                  </Text>
+                </div>
               </Descriptions.Item>
             ) : null}
             {log.handleMsg ? (
               <Descriptions.Item label="执行回执" span={2}>
-                <Text
-                  type={log.handleCode !== 0 && log.handleCode !== 200 ? 'danger' : 'secondary'}
-                  style={{ fontFamily: 'monospace', fontSize: 12, wordBreak: 'break-word' }}
-                >
-                  {log.handleMsg}
-                </Text>
+                <div style={{ maxHeight: 88, overflowY: 'auto' }}>
+                  <Text
+                    type={log.handleCode !== 0 && log.handleCode !== 200 ? 'danger' : 'secondary'}
+                    style={{ fontFamily: 'monospace', fontSize: 12, overflowWrap: 'anywhere' }}
+                  >
+                    {log.handleMsg}
+                  </Text>
+                </div>
               </Descriptions.Item>
             ) : null}
           </Descriptions>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 10,
+            }}
+          >
             <Input
               allowClear
               size="small"
               prefix={<SearchOutlined />}
               placeholder="按关键词过滤日志行..."
-              style={{ width: 240 }}
+              style={{ width: 220, flexShrink: 0 }}
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
-            <Space size={8} align="center">
-              <Text type="secondary" style={{ fontSize: 12 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                minWidth: 0,
+                flexShrink: 1,
+                justifyContent: 'flex-end',
+              }}
+            >
+              <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}>
                 {keyword.trim() ? `匹配 ${visibleLines.length} / 共 ${lines.length} 行` : `共 ${lines.length} 行`}
               </Text>
-              <Space size={4}>
-                <Text type="secondary" style={{ fontSize: 12 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <Text type="secondary" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
                   自动滚动
                 </Text>
                 <Switch size="small" checked={autoScroll} onChange={setAutoScroll} />
-              </Space>
-              <Tag color={loading ? 'processing' : 'default'} style={TAG_NO_MARGIN}>
-                {statusLabel || '就绪'}
-              </Tag>
-            </Space>
+              </span>
+              <Tooltip title={statusDetail || statusLabel || '就绪'}>
+                <Tag
+                  color={loading ? 'processing' : statusColor}
+                  style={{
+                    ...TAG_NO_MARGIN,
+                    maxWidth: 200,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {statusLabel || '就绪'}
+                </Tag>
+              </Tooltip>
+            </div>
           </div>
 
           <pre
