@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -311,7 +312,7 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 		return FireResult{Skipped: true, Reason: "concurrency_limit"}, nil
 	}
 
-	code, addr, msg := s.dispatch(ctx, j, row, param)
+	code, addr, msg, dispErr := s.dispatch(ctx, j, row, param)
 	if err := s.repo.UpdateTriggerResult(ctx, row.ID, addr, code, msg); err != nil {
 		return FireResult{}, err
 	}
@@ -329,6 +330,9 @@ func (s *Scheduler) fireAt(ctx context.Context, j store.Job, fireAt time.Time, m
 	}
 	s.observe(result, started, true)
 	s.log.Info("triggered", "jobId", j.ID, "logId", row.ID, "app", j.AppName, "executorType", execType, "addr", addr, "code", code, "strategy", j.RouteStrategy, "instance", s.instanceID)
+	if errors.Is(dispErr, plugin.ErrForbidden) {
+		return FireResult{Log: row}, dispErr
+	}
 	return FireResult{Log: row}, nil
 }
 
@@ -397,11 +401,11 @@ func (s *Scheduler) insertLogWithConcurrencyGuard(
 	return row, false, err
 }
 
-func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog, param string) (code int, addr, msg string) {
+func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog, param string) (code int, addr, msg string, dispErr error) {
 	execType := store.EffectiveExecutorType(j.ExecutorType)
 	ep, ok := s.executors.Get(execType)
 	if !ok {
-		return xxl.CodeFail, "", fmt.Sprintf("instance=%s strategy=%s\nattempt 1: executor type %q is not registered", s.instanceID, j.RouteStrategy, execType)
+		return xxl.CodeFail, "", fmt.Sprintf("instance=%s strategy=%s\nattempt 1: executor type %q is not registered", s.instanceID, j.RouteStrategy, execType), nil
 	}
 	tries := 1 + j.FailRetryCount
 	var lines []string
@@ -409,6 +413,11 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 		addrs, err := s.addresses(ctx, ep, j, param)
 		if err != nil {
 			lines = append(lines, fmt.Sprintf("attempt %d: address lookup: %s", attempt, err.Error()))
+			if errors.Is(err, plugin.ErrForbidden) {
+				code = http.StatusForbidden
+				dispErr = err
+				break
+			}
 			code = xxl.CodeFail
 			continue
 		}
@@ -446,6 +455,14 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 		})
 		if runErr != nil {
 			lines = append(lines, fmt.Sprintf("attempt %d: %s %s", attempt, chosen, runErr.Error()))
+			if errors.Is(runErr, plugin.ErrForbidden) {
+				code = res.Code
+				if code == 0 {
+					code = http.StatusForbidden
+				}
+				dispErr = runErr
+				break
+			}
 			code = xxl.CodeFail
 			continue
 		}
@@ -464,7 +481,7 @@ func (s *Scheduler) dispatch(ctx context.Context, j store.Job, row store.JobLog,
 	if code == 0 {
 		code = xxl.CodeFail
 	}
-	return code, addr, msg
+	return code, addr, msg, dispErr
 }
 
 func (s *Scheduler) choose(ctx context.Context, ep plugin.ExecutorProvider, j store.Job, addrs []string) (string, string, error) {

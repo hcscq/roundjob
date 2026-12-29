@@ -80,6 +80,18 @@ type Client struct {
 	handlers    map[string]HandlerFunc
 	rpcHandlers map[string]RPCHandlerFunc
 	activeRuns  map[int64]context.CancelFunc
+
+	runsWG sync.WaitGroup
+
+	sendMu         sync.Mutex
+	activeSender   *sessionSender
+	pendingLogs    []LogBatchPayload
+	pendingResults []RunResultPayload
+}
+
+type sessionSender struct {
+	send   func(FrameType, string, any) error
+	cancel context.CancelFunc
 }
 
 // NewClient constructs a reconnect-capable WebSocket agent Client.
@@ -116,6 +128,7 @@ func (c *Client) RegisterRPC(method string, fn RPCHandlerFunc) {
 
 // Run maintains the WebSocket connection with exponential backoff until ctx is cancelled.
 func (c *Client) Run(ctx context.Context) error {
+	defer c.runsWG.Wait()
 	wsURL, err := resolveWebSocketURL(c.cfg.ServerURL)
 	if err != nil {
 		return err
@@ -144,6 +157,80 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
+func (c *Client) setSessionSender(ss *sessionSender) error {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.activeSender = ss
+	for len(c.pendingLogs) > 0 {
+		item := c.pendingLogs[0]
+		if err := ss.send(FrameLogBatch, "", item); err != nil {
+			c.activeSender = nil
+			if ss.cancel != nil {
+				ss.cancel()
+			}
+			return err
+		}
+		c.pendingLogs = c.pendingLogs[1:]
+	}
+	c.pendingLogs = nil
+	for len(c.pendingResults) > 0 {
+		item := c.pendingResults[0]
+		if err := ss.send(FrameRunResult, "", item); err != nil {
+			c.activeSender = nil
+			if ss.cancel != nil {
+				ss.cancel()
+			}
+			return err
+		}
+		c.pendingResults = c.pendingResults[1:]
+	}
+	c.pendingResults = nil
+	return nil
+}
+
+func (c *Client) clearSessionSender(ss *sessionSender) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.activeSender == ss {
+		c.activeSender = nil
+	}
+}
+
+func (c *Client) sendRunFrame(frameType FrameType, _ string, payload any) error {
+	c.sendMu.Lock()
+	var cancel context.CancelFunc
+	if c.activeSender != nil {
+		ss := c.activeSender
+		if err := ss.send(frameType, "", payload); err == nil {
+			c.sendMu.Unlock()
+			return nil
+		}
+		c.activeSender = nil
+		cancel = ss.cancel
+	}
+	switch p := payload.(type) {
+	case LogBatchPayload:
+		if len(c.pendingLogs) >= 256 {
+			copy(c.pendingLogs, c.pendingLogs[1:])
+			c.pendingLogs[len(c.pendingLogs)-1] = p
+		} else {
+			c.pendingLogs = append(c.pendingLogs, p)
+		}
+	case RunResultPayload:
+		if len(c.pendingResults) >= 1024 {
+			copy(c.pendingResults, c.pendingResults[1:])
+			c.pendingResults[len(c.pendingResults)-1] = p
+		} else {
+			c.pendingResults = append(c.pendingResults, p)
+		}
+	}
+	c.sendMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
 func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered func()) error {
 	hdr := http.Header{}
 	if tok := strings.TrimSpace(c.cfg.Token); tok != "" {
@@ -151,6 +238,7 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 	}
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
+		Proxy:            http.ProxyFromEnvironment,
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, hdr)
 	if err != nil {
@@ -228,6 +316,29 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 		onRegistered()
 	}
 
+	ss := &sessionSender{send: sendEnvelope, cancel: cancelSession}
+	if err := c.setSessionSender(ss); err != nil {
+		cancelSession()
+		<-closedByCancel
+		return fmt.Errorf("flush pending frames: %w", err)
+	}
+	defer c.clearSessionSender(ss)
+
+	var initHBMetrics map[string]any
+	if c.cfg.HeartbeatMetrics != nil {
+		initHBMetrics = c.cfg.HeartbeatMetrics()
+	}
+	if err := sendEnvelope(FrameHeartbeat, "", HeartbeatPayload{
+		NodeID:       c.cfg.NodeID,
+		Metrics:      initHBMetrics,
+		ActiveLogIDs: c.activeLogIDs(),
+	}); err != nil {
+		c.clearSessionSender(ss)
+		cancelSession()
+		<-closedByCancel
+		return fmt.Errorf("send initial heartbeat: %w", err)
+	}
+
 	hbInterval := c.cfg.HeartbeatInterval
 	if ack.HeartbeatIntervalMs > 0 {
 		hint := time.Duration(ack.HeartbeatIntervalMs) * time.Millisecond
@@ -295,7 +406,7 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 				_ = sendEnvelope(FrameDispatchAck, env.ReqID, DispatchAckPayload{Code: 500, Message: fmt.Sprintf("handler %q not registered", req.Handler)})
 				continue
 			}
-			runCtx, runCancel := c.registerRun(sessionCtx, req.LogID, req.TimeoutSeconds)
+			runCtx, runCancel := c.registerRun(ctx, req.LogID, req.TimeoutSeconds)
 			if runCancel == nil {
 				_ = sendEnvelope(FrameDispatchAck, env.ReqID, DispatchAckPayload{Code: 500, Message: fmt.Sprintf("logId %d already active", req.LogID)})
 				continue
@@ -305,12 +416,12 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 				c.unregisterRun(req.LogID)
 				continue
 			}
-			wg.Add(1)
+			c.runsWG.Add(1)
 			go func(p DispatchPayload, fn HandlerFunc, rCtx context.Context, rCancel context.CancelFunc) {
-				defer wg.Done()
+				defer c.runsWG.Done()
 				defer rCancel()
 				defer c.unregisterRun(p.LogID)
-				c.executeRun(rCtx, p, fn, sendEnvelope)
+				c.executeRun(rCtx, p, fn, c.sendRunFrame)
 			}(req, handler, runCtx, runCancel)
 
 		case FrameKill:
@@ -349,6 +460,7 @@ func (c *Client) connectAndServe(ctx context.Context, wsURL string, onRegistered
 		}
 	}
 
+	c.clearSessionSender(ss)
 	cancelSession()
 	<-closedByCancel
 	wg.Wait()

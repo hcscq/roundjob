@@ -1004,6 +1004,14 @@ func (s *Server) triggerJob(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.sched.TriggerWithActor(r.Context(), id, &effParam, actor)
 	if err != nil {
+		if errors.Is(err, plugin.ErrForbidden) {
+			s.recordAudit(r.Context(), r, p, store.AuditLog{
+				Action: "job.trigger", ResourceType: "job", ResourceID: strconv.FormatInt(id, 10),
+				PluginID: pid, AppName: j.AppName, Outcome: "DENIED", Detail: err.Error(),
+			})
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
 		s.mapStore(w, err)
 		return
 	}
@@ -1392,6 +1400,14 @@ func (s *Server) retryLog(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.sched.TriggerWithActor(r.Context(), j.ID, &effParam, actor)
 	if err != nil {
+		if errors.Is(err, plugin.ErrForbidden) {
+			s.recordAudit(r.Context(), r, p, store.AuditLog{
+				Action: "log.retry", ResourceType: "log", ResourceID: strconv.FormatInt(id, 10),
+				PluginID: pid, AppName: j.AppName, Outcome: "DENIED", Detail: err.Error(),
+			})
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
 		s.mapStore(w, err)
 		return
 	}
