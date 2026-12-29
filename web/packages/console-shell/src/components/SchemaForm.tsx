@@ -13,6 +13,7 @@ import {
   Space,
   Switch,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { requestJSON } from '../api';
@@ -125,12 +126,38 @@ function serializeObject(obj: Record<string, unknown>): string {
   return Object.keys(obj).length === 0 ? '' : JSON.stringify(obj);
 }
 
+const FIELD_TYPE_LABELS: Record<string, string> = {
+  string: '文本',
+  int: '整数',
+  number: '数值',
+  bool: '开关',
+  enum: '单选',
+  enum_list: '多选',
+  string_list: '列表',
+  date: '日期',
+  month: '月份',
+  datetime: '日期时间',
+  date_list: '多选日期',
+  date_range: '日期区间',
+  json: 'JSON',
+};
+
+const TYPE_PILL_STYLE: React.CSSProperties = {
+  display: 'inline-block',
+  fontSize: 11,
+  lineHeight: '18px',
+  padding: '0 6px',
+  borderRadius: 4,
+  background: '#f1f5f9',
+  color: '#64748b',
+  fontWeight: 400,
+};
+
 function isFullWidthField(f: FieldSchema): boolean {
   if (
     f.type === 'string_list' ||
     f.type === 'enum_list' ||
     f.type === 'date_list' ||
-    f.type === 'date_range' ||
     f.type === 'json' ||
     f.sensitive ||
     Boolean(f.optionsEndpoint)
@@ -138,6 +165,49 @@ function isFullWidthField(f: FieldSchema): boolean {
     return true;
   }
   return (f.description || '').length > 36;
+}
+
+function buildPairedDateHelp(
+  startField: FieldSchema,
+  endField: FieldSchema,
+  wireFormat: string,
+): string {
+  const rawDesc = (startField.description || endField.description || '').trim();
+  const keyHint = `${startField.key} / ${endField.key}`;
+  if (
+    !rawDesc ||
+    rawDesc === `格式 ${wireFormat}` ||
+    rawDesc === `格式 ${wireFormat}；需配合结束日期使用` ||
+    rawDesc === `格式 ${wireFormat}；需配合开始日期使用`
+  ) {
+    return `字段 ${keyHint}，格式 ${wireFormat}`;
+  }
+  if (rawDesc.includes(wireFormat)) {
+    return `${rawDesc}（字段 ${keyHint}）`;
+  }
+  return `${rawDesc}（字段 ${keyHint}，格式 ${wireFormat}）`;
+}
+
+function buildFieldHelp(
+  f: FieldSchema,
+  dateMeta: ReturnType<typeof resolveDateFormat> | null,
+): string | null {
+  const desc = (f.description || '').trim();
+  if (!dateMeta) {
+    return desc || null;
+  }
+  const formatSuffix =
+    f.type === 'date_list' ? `格式 ${dateMeta.wireFormat} 数组` : `格式 ${dateMeta.wireFormat}`;
+  if (!desc) {
+    return formatSuffix;
+  }
+  if (
+    desc.includes(dateMeta.wireFormat) ||
+    (dateMeta.itemFormat && desc.includes(dateMeta.itemFormat))
+  ) {
+    return desc;
+  }
+  return `${desc}（${formatSuffix}）`;
 }
 
 type DateRangePreset = { label: string; value: () => [Dayjs, Dayjs] };
@@ -491,6 +561,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
       const labelByValue = new Map((remoteState?.items || []).map((item) => [item.value, item.label]));
       return (
         <Select
+          style={{ width: '100%' }}
           mode={isMulti ? 'multiple' : undefined}
           showSearch
           allowClear={false}
@@ -527,6 +598,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
         return (
           <Space direction="vertical" style={{ width: '100%' }} size={4}>
             <Select
+              style={{ width: '100%' }}
               mode={allowTags ? 'tags' : 'multiple'}
               tokenSeparators={allowTags ? [',', '，'] : undefined}
               showSearch
@@ -574,6 +646,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
       }
       return (
         <Select
+          style={{ width: '100%' }}
           showSearch
           allowClear={!f.required}
           loading={remoteState.loading}
@@ -636,6 +709,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           f.type === 'enum' && !isEmptyRaw(curVal) ? String(curVal) : undefined;
         return (
           <Select
+            style={{ width: '100%' }}
             mode={f.type === 'enum_list' ? 'multiple' : undefined}
             allowClear={!f.required}
             options={(f.enum || []).map((v) => ({ label: v, value: v }))}
@@ -648,6 +722,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
       case 'string_list':
         return (
           <Select
+            style={{ width: '100%' }}
             mode="tags"
             tokenSeparators={[',', '，']}
             placeholder="输入后按回车或英文逗号添加，支持多项"
@@ -819,7 +894,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
             <DatePicker.RangePicker
               style={{ width: '100%' }}
               format={itemFormat}
-              placeholder={[`开始 (${itemFormat})`, `结束 (${itemFormat})`]}
+              placeholder={['开始日期', '结束日期']}
               allowClear={!f.required}
               value={parsedPair}
               presets={buildDateRangePresets(maxDays)}
@@ -868,8 +943,25 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
   }
 
   return (
-    <Space direction="vertical" style={{ width: '100%' }} size="small">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+    <div
+      style={{
+        background: '#fafafa',
+        border: '1px solid #eceef2',
+        borderRadius: 8,
+        padding: '10px 14px 4px',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          paddingBottom: 10,
+          marginBottom: 12,
+          borderBottom: '1px solid #eef0f4',
+        }}
+      >
         <Segmented
           size="small"
           value={rawMode ? 'raw' : 'form'}
@@ -889,11 +981,15 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           >
             格式化 JSON
           </Button>
-        ) : null}
+        ) : (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            留空项按任务默认配置执行
+          </Text>
+        )}
       </div>
 
       {rawMode || fields.length === 0 ? (
-        <Space direction="vertical" style={{ width: '100%' }}>
+        <Space direction="vertical" style={{ width: '100%', marginBottom: 8 }}>
           {isInvalidJSON && fields.length > 0 ? (
             <Alert
               type="warning"
@@ -946,7 +1042,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
               }
             />
           )}
-          <Row gutter={12}>
+          <Row gutter={[14, 2]}>
             {fields.map((f) => {
               if (pairedDateWindow && f.key === pairedDateWindow.endField.key) {
                 return null;
@@ -974,7 +1070,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                   ...(endField.aliases || []),
                 ];
                 return (
-                  <Col key={`${startField.key}__${endField.key}`} xs={24} sm={24}>
+                  <Col key={`${startField.key}__${endField.key}`} xs={24} sm={12}>
                     <div style={{ marginBottom: 12 }}>
                       <div
                         style={{
@@ -987,13 +1083,12 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                         }}
                       >
                         {isExplicitReq ? <span style={{ color: '#ff4d4f' }}>*</span> : null}
-                        <span>
+                        <span style={{ fontWeight: 500, color: 'rgba(0, 0, 0, 0.85)' }}>
                           {startField.label || startField.key} ~ {endField.label || endField.key}
                         </span>
-                        <Tag style={TAG_NO_MARGIN}>date range</Tag>
-                        <Tag color="cyan" style={TAG_NO_MARGIN}>
-                          {startField.key} / {endField.key}: {wireFormat}
-                        </Tag>
+                        <Tooltip title={`字段 ${startField.key} / ${endField.key} · 格式 ${wireFormat}`}>
+                          <span style={TYPE_PILL_STYLE}>日期区间</span>
+                        </Tooltip>
                         {maxDays ? (
                           <Tag color="blue" style={TAG_NO_MARGIN}>
                             ≤ {maxDays}d
@@ -1003,10 +1098,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                       <DatePicker.RangePicker
                         style={{ width: '100%' }}
                         format={wireFormat}
-                        placeholder={[
-                          `${startField.label || startField.key} (${wireFormat})`,
-                          `${endField.label || endField.key} (${wireFormat})`,
-                        ]}
+                        placeholder={[startField.label || '开始日期', endField.label || '结束日期']}
                         allowClear={!isExplicitReq}
                         value={pairVal}
                         presets={buildDateRangePresets(maxDays)}
@@ -1038,9 +1130,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                         </div>
                       ) : null}
                       <div style={{ marginTop: 4, fontSize: 12, color: 'rgba(0, 0, 0, 0.45)' }}>
-                        {startField.description ||
-                          endField.description ||
-                          `参数传递格式：${startField.key} / ${endField.key} (${wireFormat})`}
+                        {buildPairedDateHelp(startField, endField, wireFormat)}
                       </div>
                     </div>
                   </Col>
@@ -1060,6 +1150,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                 f.type === 'date_range'
                   ? resolveDateFormat(f)
                   : null;
+              const helpText = buildFieldHelp(f, dateMeta);
               return (
                 <Col key={f.key} xs={24} sm={fullWidth ? 24 : 12}>
                   <div style={{ marginBottom: 12 }}>
@@ -1074,13 +1165,18 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                       }}
                     >
                       {isExplicitReq ? <span style={{ color: '#ff4d4f' }}>*</span> : null}
-                      <span>{f.label || f.key}</span>
-                      <Tag style={TAG_NO_MARGIN}>{f.type}</Tag>
-                      {dateMeta ? (
-                        <Tag color="cyan" style={TAG_NO_MARGIN}>
-                          {dateMeta.wireFormat}
-                        </Tag>
-                      ) : null}
+                      <span style={{ fontWeight: 500, color: 'rgba(0, 0, 0, 0.85)' }}>
+                        {f.label || f.key}
+                      </span>
+                      <Tooltip
+                        title={
+                          dateMeta
+                            ? `字段 ${f.key} (${f.type}) · 格式 ${dateMeta.wireFormat}`
+                            : `字段 ${f.key} (${f.type})`
+                        }
+                      >
+                        <span style={TYPE_PILL_STYLE}>{FIELD_TYPE_LABELS[f.type] || f.type}</span>
+                      </Tooltip>
                       {f.sensitive && (
                         <Tag color="volcano" style={TAG_NO_MARGIN}>
                           sensitive
@@ -1102,9 +1198,9 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                         )}
                     </div>
                     <div>{renderFieldControl(f)}</div>
-                    {f.description ? (
+                    {helpText ? (
                       <div style={{ marginTop: 4, fontSize: 12, color: 'rgba(0, 0, 0, 0.45)' }}>
-                        {f.description}
+                        {helpText}
                       </div>
                     ) : null}
                   </div>
@@ -1114,6 +1210,6 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           </Row>
         </Space>
       )}
-    </Space>
+    </div>
   );
 };
