@@ -4,6 +4,7 @@ import {
   AutoComplete,
   Button,
   Col,
+  DatePicker,
   Input,
   InputNumber,
   Row,
@@ -15,6 +16,15 @@ import {
   Typography,
 } from 'antd';
 import { requestJSON } from '../api';
+import {
+  dayjs,
+  type Dayjs,
+  parseStrictDate,
+  parseStrictDateRange,
+  parseStrictDateTime,
+  resolveDateFormat,
+  toRFC3339Local,
+} from '../dayjs';
 import { TAG_NO_MARGIN, formatJSONText } from '../utils';
 import type { FieldOption, FieldSchema, ParamBounds, ParamSchema } from '../types';
 
@@ -119,6 +129,8 @@ function isFullWidthField(f: FieldSchema): boolean {
   if (
     f.type === 'string_list' ||
     f.type === 'enum_list' ||
+    f.type === 'date_list' ||
+    f.type === 'date_range' ||
     f.type === 'json' ||
     f.sensitive ||
     Boolean(f.optionsEndpoint)
@@ -126,6 +138,75 @@ function isFullWidthField(f: FieldSchema): boolean {
     return true;
   }
   return (f.description || '').length > 36;
+}
+
+type DateRangePreset = { label: string; value: () => [Dayjs, Dayjs] };
+
+function buildDateRangePresets(maxDays?: number): DateRangePreset[] {
+  const all: DateRangePreset[] = [
+    {
+      label: '今天',
+      value: () => {
+        const t = dayjs().startOf('day');
+        return [t, t];
+      },
+    },
+    {
+      label: '昨天',
+      value: () => {
+        const y = dayjs().startOf('day').subtract(1, 'day');
+        return [y, y];
+      },
+    },
+    {
+      label: '近3天',
+      value: () => {
+        const t = dayjs().startOf('day');
+        return [t.subtract(2, 'day'), t];
+      },
+    },
+    {
+      label: '近7天',
+      value: () => {
+        const t = dayjs().startOf('day');
+        return [t.subtract(6, 'day'), t];
+      },
+    },
+    {
+      label: '近30天',
+      value: () => {
+        const t = dayjs().startOf('day');
+        return [t.subtract(29, 'day'), t];
+      },
+    },
+    {
+      label: '本月',
+      value: () => {
+        const t = dayjs().startOf('day');
+        return [t.startOf('month'), t];
+      },
+    },
+    {
+      label: '上月',
+      value: () => {
+        const prev = dayjs().startOf('day').subtract(1, 'month');
+        return [prev.startOf('month'), prev.endOf('month').startOf('day')];
+      },
+    },
+  ];
+  if (!maxDays || maxDays <= 0) return all;
+  return all.filter((p) => {
+    const [s, e] = p.value();
+    return e.diff(s, 'day') + 1 <= maxDays;
+  });
+}
+
+function makeMaxWindowDisabledDate(maxDays?: number) {
+  if (!maxDays || maxDays <= 0) return undefined;
+  return (current: Dayjs, info: { from?: Dayjs }) => {
+    if (!info?.from) return false;
+    return Math.abs(current.startOf('day').diff(info.from.startOf('day'), 'day')) >= maxDays;
+  };
 }
 
 function filterSelectOption(input: string, option?: { label?: unknown; value?: unknown }): boolean {
@@ -296,6 +377,34 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     return Object.keys(obj).filter((k) => !known.has(k));
   }, [fields, isInvalidJSON, obj, supportsDryRun]);
 
+  const pairedDateWindow = useMemo(() => {
+    const startField = fields.find(
+      (f) =>
+        f.timeWindowRole === 'start' &&
+        f.type === 'date' &&
+        !f.optionsEndpoint &&
+        !f.sensitive &&
+        !(bounds?.allowedValues?.[f.key]?.length),
+    );
+    const endField = fields.find(
+      (f) =>
+        f.timeWindowRole === 'end' &&
+        f.type === 'date' &&
+        !f.optionsEndpoint &&
+        !f.sensitive &&
+        !(bounds?.allowedValues?.[f.key]?.length),
+    );
+    if (!startField || !endField || startField.key === endField.key) {
+      return null;
+    }
+    const fmtStart = resolveDateFormat(startField).wireFormat;
+    const fmtEnd = resolveDateFormat(endField).wireFormat;
+    if (fmtStart !== fmtEnd) {
+      return null;
+    }
+    return { startField, endField, wireFormat: fmtStart };
+  }, [fields, bounds?.allowedValues]);
+
   if (!supportsParams && (!supportsDryRun || bounds?.boolConstraints?.dry_run === undefined)) {
     const hasLegacyParam = Boolean(value && value.trim() && value.trim() !== '{}');
     if (!hasLegacyParam) {
@@ -329,18 +438,24 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
     );
   }
 
-  const updateField = (f: FieldSchema, v: unknown) => {
+  const updateFields = (patches: Record<string, unknown>, removeKeys: string[] = []) => {
     const next = { ...obj };
-    for (const al of f.aliases || []) {
-      delete next[al];
+    for (const rk of removeKeys) {
+      delete next[rk];
     }
-    if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) {
-      delete next[f.key];
-    } else {
-      next[f.key] = v;
+    for (const [k, v] of Object.entries(patches)) {
+      if (v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0)) {
+        delete next[k];
+      } else {
+        next[k] = v;
+      }
     }
     setObj(next);
     onChange?.(serializeObject(next));
+  };
+
+  const updateField = (f: FieldSchema, v: unknown) => {
+    updateFields({ [f.key]: v }, f.aliases || []);
   };
 
   const clearExtraKeys = () => {
@@ -564,6 +679,168 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           />
         );
 
+      case 'date': {
+        const { wireFormat } = resolveDateFormat(f);
+        const parsed = parseStrictDate(curVal, wireFormat);
+        const hasInvalidRaw = !isEmptyRaw(curVal) && !parsed;
+        return (
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            <DatePicker
+              style={{ width: '100%' }}
+              format={wireFormat}
+              placeholder={wireFormat}
+              allowClear={!f.required}
+              value={parsed}
+              presets={[
+                { label: '今天', value: () => dayjs().startOf('day') },
+                { label: '昨天', value: () => dayjs().startOf('day').subtract(1, 'day') },
+                { label: '7天前', value: () => dayjs().startOf('day').subtract(7, 'day') },
+              ]}
+              onChange={(d) => updateField(f, d ? d.format(wireFormat) : undefined)}
+            />
+            {hasInvalidRaw ? (
+              <Text type="warning" style={{ fontSize: 12 }}>
+                当前值 {JSON.stringify(curVal)} 不符合 {wireFormat} 格式，重新选择将自动修正
+              </Text>
+            ) : null}
+          </Space>
+        );
+      }
+
+      case 'month': {
+        const { wireFormat } = resolveDateFormat(f);
+        const parsed = parseStrictDate(curVal, wireFormat);
+        const hasInvalidRaw = !isEmptyRaw(curVal) && !parsed;
+        return (
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            <DatePicker
+              picker="month"
+              style={{ width: '100%' }}
+              format={wireFormat}
+              placeholder={wireFormat}
+              allowClear={!f.required}
+              value={parsed}
+              presets={[
+                { label: '本月', value: () => dayjs().startOf('month') },
+                { label: '上月', value: () => dayjs().startOf('month').subtract(1, 'month') },
+                { label: '两月前', value: () => dayjs().startOf('month').subtract(2, 'month') },
+              ]}
+              onChange={(d) => updateField(f, d ? d.format(wireFormat) : undefined)}
+            />
+            {hasInvalidRaw ? (
+              <Text type="warning" style={{ fontSize: 12 }}>
+                当前值 {JSON.stringify(curVal)} 不符合 {wireFormat} 格式，重新选择将自动修正
+              </Text>
+            ) : null}
+          </Space>
+        );
+      }
+
+      case 'datetime': {
+        const { wireFormat, displayFormat } = resolveDateFormat(f);
+        const parsed = parseStrictDateTime(curVal, wireFormat);
+        const hasInvalidRaw = !isEmptyRaw(curVal) && !parsed;
+        return (
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            <DatePicker
+              showTime
+              style={{ width: '100%' }}
+              format={displayFormat}
+              placeholder={displayFormat}
+              allowClear={!f.required}
+              value={parsed}
+              onChange={(d) => {
+                if (!d) {
+                  updateField(f, undefined);
+                  return;
+                }
+                updateField(f, wireFormat === 'RFC3339' ? toRFC3339Local(d) : d.format(wireFormat));
+              }}
+            />
+            {hasInvalidRaw ? (
+              <Text type="warning" style={{ fontSize: 12 }}>
+                当前值 {JSON.stringify(curVal)} 不符合 {wireFormat} 格式，重新选择将自动修正
+              </Text>
+            ) : null}
+          </Space>
+        );
+      }
+
+      case 'date_list': {
+        const { wireFormat } = resolveDateFormat(f);
+        const rawList = normalizeListValue(curVal);
+        const parsedDates: Dayjs[] = [];
+        const invalidItems: string[] = [];
+        for (const item of rawList) {
+          const d = parseStrictDate(item, wireFormat);
+          if (d) parsedDates.push(d);
+          else invalidItems.push(item);
+        }
+        const maxDays = bounds?.maxTimeWindowDays;
+        const exceedsMaxDays = Boolean(maxDays && parsedDates.length > maxDays);
+        return (
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            <DatePicker
+              multiple
+              style={{ width: '100%' }}
+              format={wireFormat}
+              maxTagCount="responsive"
+              placeholder={`点击选择多个日期（传递格式: ${wireFormat} 数组）`}
+              allowClear={!f.required}
+              value={parsedDates}
+              onChange={(dates) => {
+                const formatted = Array.isArray(dates)
+                  ? Array.from(new Set(dates.filter(Boolean).map((d) => d.format(wireFormat))))
+                  : [];
+                updateField(f, formatted.length > 0 ? formatted : undefined);
+              }}
+            />
+            {exceedsMaxDays ? (
+              <Text type="danger" style={{ fontSize: 12 }}>
+                当前已选 {parsedDates.length} 个日期，超过授权上限（最多 {maxDays} 天），提交将被拒绝
+              </Text>
+            ) : null}
+            {invalidItems.length > 0 ? (
+              <Text type="warning" style={{ fontSize: 12 }}>
+                发现非 {wireFormat} 格式项：{invalidItems.join(', ')}（可切到 JSON 原文或重新选择）
+              </Text>
+            ) : null}
+          </Space>
+        );
+      }
+
+      case 'date_range': {
+        const { wireFormat, itemFormat, sep } = resolveDateFormat(f);
+        const parsedPair = parseStrictDateRange(curVal, itemFormat, sep);
+        const hasInvalidRaw = !isEmptyRaw(curVal) && !parsedPair;
+        const maxDays = bounds?.maxTimeWindowDays;
+        return (
+          <Space direction="vertical" style={{ width: '100%' }} size={4}>
+            <DatePicker.RangePicker
+              style={{ width: '100%' }}
+              format={itemFormat}
+              placeholder={[`开始 (${itemFormat})`, `结束 (${itemFormat})`]}
+              allowClear={!f.required}
+              value={parsedPair}
+              presets={buildDateRangePresets(maxDays)}
+              disabledDate={makeMaxWindowDisabledDate(maxDays)}
+              onChange={(dates) => {
+                if (dates && dates[0] && dates[1]) {
+                  updateField(f, `${dates[0].format(itemFormat)}${sep}${dates[1].format(itemFormat)}`);
+                } else {
+                  updateField(f, undefined);
+                }
+              }}
+            />
+            {hasInvalidRaw ? (
+              <Text type="warning" style={{ fontSize: 12 }}>
+                当前值 {JSON.stringify(curVal)} 不符合 {wireFormat} 格式，重新选择将自动修正
+              </Text>
+            ) : null}
+          </Space>
+        );
+      }
+
       default:
         return f.sensitive ? (
           <Input.Password
@@ -572,7 +849,7 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           />
         ) : (
           <Input
-            placeholder={f.type === 'date' ? 'YYYY-MM-DD' : f.type === 'datetime' ? 'RFC3339' : ''}
+            placeholder=""
             value={curVal !== undefined && curVal !== null ? String(curVal) : ''}
             onChange={(e) => updateField(f, e.target.value)}
           />
@@ -671,11 +948,118 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
           )}
           <Row gutter={12}>
             {fields.map((f) => {
+              if (pairedDateWindow && f.key === pairedDateWindow.endField.key) {
+                return null;
+              }
+              if (pairedDateWindow && f.key === pairedDateWindow.startField.key) {
+                const { startField, endField, wireFormat } = pairedDateWindow;
+                const rawStart = readFieldValue(obj, startField);
+                const rawEnd = readFieldValue(obj, endField);
+                const parsedStart = parseStrictDate(rawStart, wireFormat);
+                const parsedEnd = parseStrictDate(rawEnd, wireFormat);
+                const pairVal: [Dayjs, Dayjs] | null =
+                  parsedStart && parsedEnd && !parsedStart.isAfter(parsedEnd, 'day')
+                    ? [parsedStart, parsedEnd]
+                    : null;
+                const hasHalfOrInvalid =
+                  (!isEmptyRaw(rawStart) || !isEmptyRaw(rawEnd)) && !pairVal;
+                const maxDays = bounds?.maxTimeWindowDays;
+                const isExplicitReq =
+                  startField.required ||
+                  endField.required ||
+                  Boolean(bounds?.requireExplicitKeys?.includes(startField.key)) ||
+                  Boolean(bounds?.requireExplicitKeys?.includes(endField.key));
+                const aliasRemoval = [
+                  ...(startField.aliases || []),
+                  ...(endField.aliases || []),
+                ];
+                return (
+                  <Col key={`${startField.key}__${endField.key}`} xs={24} sm={24}>
+                    <div style={{ marginBottom: 12 }}>
+                      <div
+                        style={{
+                          marginBottom: 6,
+                          display: 'flex',
+                          alignItems: 'center',
+                          flexWrap: 'wrap',
+                          gap: 6,
+                          fontSize: 13,
+                        }}
+                      >
+                        {isExplicitReq ? <span style={{ color: '#ff4d4f' }}>*</span> : null}
+                        <span>
+                          {startField.label || startField.key} ~ {endField.label || endField.key}
+                        </span>
+                        <Tag style={TAG_NO_MARGIN}>date range</Tag>
+                        <Tag color="cyan" style={TAG_NO_MARGIN}>
+                          {startField.key} / {endField.key}: {wireFormat}
+                        </Tag>
+                        {maxDays ? (
+                          <Tag color="blue" style={TAG_NO_MARGIN}>
+                            ≤ {maxDays}d
+                          </Tag>
+                        ) : null}
+                      </div>
+                      <DatePicker.RangePicker
+                        style={{ width: '100%' }}
+                        format={wireFormat}
+                        placeholder={[
+                          `${startField.label || startField.key} (${wireFormat})`,
+                          `${endField.label || endField.key} (${wireFormat})`,
+                        ]}
+                        allowClear={!isExplicitReq}
+                        value={pairVal}
+                        presets={buildDateRangePresets(maxDays)}
+                        disabledDate={makeMaxWindowDisabledDate(maxDays)}
+                        onChange={(dates) => {
+                          if (dates && dates[0] && dates[1]) {
+                            updateFields(
+                              {
+                                [startField.key]: dates[0].format(wireFormat),
+                                [endField.key]: dates[1].format(wireFormat),
+                              },
+                              aliasRemoval,
+                            );
+                          } else {
+                            updateFields(
+                              {
+                                [startField.key]: undefined,
+                                [endField.key]: undefined,
+                              },
+                              aliasRemoval,
+                            );
+                          }
+                        }}
+                      />
+                      {hasHalfOrInvalid ? (
+                        <div style={{ marginTop: 4, fontSize: 12, color: '#d97706' }}>
+                          当前日期区间未成对或格式不合法（{startField.key}={JSON.stringify(rawStart ?? '')},{' '}
+                          {endField.key}={JSON.stringify(rawEnd ?? '')}），请成对选择 {wireFormat} 日期
+                        </div>
+                      ) : null}
+                      <div style={{ marginTop: 4, fontSize: 12, color: 'rgba(0, 0, 0, 0.45)' }}>
+                        {startField.description ||
+                          endField.description ||
+                          `参数传递格式：${startField.key} / ${endField.key} (${wireFormat})`}
+                      </div>
+                    </div>
+                  </Col>
+                );
+              }
+
               const isExplicitReq =
                 f.required ||
                 Boolean(bounds?.allowedValues?.[f.key]?.length) ||
                 Boolean(bounds?.requireExplicitKeys?.includes(f.key));
               const fullWidth = isFullWidthField(f);
+              const dateMeta =
+                f.type === 'date' ||
+                f.type === 'month' ||
+                f.type === 'datetime' ||
+                f.type === 'date_list' ||
+                f.type === 'date_range'
+                  ? resolveDateFormat(f)
+                  : null;
               return (
                 <Col key={f.key} xs={24} sm={fullWidth ? 24 : 12}>
                   <div style={{ marginBottom: 12 }}>
@@ -692,6 +1076,11 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                       {isExplicitReq ? <span style={{ color: '#ff4d4f' }}>*</span> : null}
                       <span>{f.label || f.key}</span>
                       <Tag style={TAG_NO_MARGIN}>{f.type}</Tag>
+                      {dateMeta ? (
+                        <Tag color="cyan" style={TAG_NO_MARGIN}>
+                          {dateMeta.wireFormat}
+                        </Tag>
+                      ) : null}
                       {f.sensitive && (
                         <Tag color="volcano" style={TAG_NO_MARGIN}>
                           sensitive
@@ -702,11 +1091,15 @@ export const SchemaForm: React.FC<SchemaFormProps> = ({
                           bounded
                         </Tag>
                       )}
-                      {f.timeWindowRole === 'lookback_days' && bounds?.maxTimeWindowDays && (
-                        <Tag color="blue" style={TAG_NO_MARGIN}>
-                          ≤ {bounds.maxTimeWindowDays}d
-                        </Tag>
-                      )}
+                      {(f.timeWindowRole === 'lookback_days' ||
+                        f.type === 'date_list' ||
+                        f.type === 'date_range' ||
+                        f.type === 'month') &&
+                        bounds?.maxTimeWindowDays && (
+                          <Tag color="blue" style={TAG_NO_MARGIN}>
+                            ≤ {bounds.maxTimeWindowDays}d
+                          </Tag>
+                        )}
                     </div>
                     <div>{renderFieldControl(f)}</div>
                     {f.description ? (

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Descriptions, Drawer, Input, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { Button, DatePicker, Descriptions, Drawer, Input, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
+import { dayjs, type Dayjs, toRFC3339EndLocal, toRFC3339Local } from '../dayjs';
 import { TAG_NO_MARGIN, formatDateTime } from '../utils';
 import type { AuditLogRecord } from '../types';
 
@@ -12,9 +13,18 @@ interface AuditFilterState {
   action: string;
   app: string;
   outcome: string;
+  startTime: string;
+  endTime: string;
 }
 
-const emptyAuditFilter: AuditFilterState = { actor: '', action: '', app: '', outcome: '' };
+const emptyAuditFilter: AuditFilterState = {
+  actor: '',
+  action: '',
+  app: '',
+  outcome: '',
+  startTime: '',
+  endTime: '',
+};
 
 export const AuditLogsPage: React.FC = () => {
   const [items, setItems] = useState<AuditLogRecord[]>([]);
@@ -26,6 +36,7 @@ export const AuditLogsPage: React.FC = () => {
   const [actionInput, setActionInput] = useState('');
   const [appInput, setAppInput] = useState('');
   const [outcomeInput, setOutcomeInput] = useState('');
+  const [timeRangeInput, setTimeRangeInput] = useState<[Dayjs, Dayjs] | null>(null);
   const [applied, setApplied] = useState<AuditFilterState>(emptyAuditFilter);
 
   const [loading, setLoading] = useState(false);
@@ -40,6 +51,8 @@ export const AuditLogsPage: React.FC = () => {
         if (filter.action.trim()) q.set('action', filter.action.trim());
         if (filter.app.trim()) q.set('app', filter.app.trim());
         if (filter.outcome) q.set('outcome', filter.outcome);
+        if (filter.startTime) q.set('startTime', filter.startTime);
+        if (filter.endTime) q.set('endTime', filter.endTime);
         const res = await requestJSON<{ items: AuditLogRecord[]; total: number }>(`/api/audit-logs?${q.toString()}`);
         setItems(res.items || []);
         setTotal(res.total || 0);
@@ -63,6 +76,8 @@ export const AuditLogsPage: React.FC = () => {
       action: actionInput.trim(),
       app: appInput.trim(),
       outcome: outcomeInput,
+      startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
+      endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
     });
   };
 
@@ -71,6 +86,7 @@ export const AuditLogsPage: React.FC = () => {
     setActionInput('');
     setAppInput('');
     setOutcomeInput('');
+    setTimeRangeInput(null);
     setPage(1);
     setApplied(emptyAuditFilter);
   };
@@ -80,10 +96,13 @@ export const AuditLogsPage: React.FC = () => {
       actionInput.trim() ||
       appInput.trim() ||
       outcomeInput ||
+      timeRangeInput ||
       applied.actor ||
       applied.action ||
       applied.app ||
-      applied.outcome,
+      applied.outcome ||
+      applied.startTime ||
+      applied.endTime,
   );
 
   const outcomeColor = (o: string) => (o === 'SUCCESS' ? 'green' : o === 'DENIED' ? 'red' : 'orange');
@@ -129,6 +148,8 @@ export const AuditLogsPage: React.FC = () => {
               action: actionInput.trim(),
               app: appInput.trim(),
               outcome: nextVal,
+              startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
+              endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
             });
           }}
           options={[
@@ -136,6 +157,33 @@ export const AuditLogsPage: React.FC = () => {
             { label: 'DENIED', value: 'DENIED' },
             { label: 'ERROR', value: 'ERROR' },
           ]}
+        />
+        <DatePicker.RangePicker
+          showTime
+          allowClear
+          format="YYYY-MM-DD HH:mm:ss"
+          style={{ width: 340 }}
+          placeholder={['审计开始时间', '审计结束时间']}
+          value={timeRangeInput}
+          presets={[
+            { label: '今天', value: () => [dayjs().startOf('day'), dayjs().endOf('day')] },
+            { label: '近24小时', value: () => [dayjs().subtract(24, 'hour'), dayjs()] },
+            { label: '近7天', value: () => [dayjs().subtract(7, 'day').startOf('day'), dayjs().endOf('day')] },
+            { label: '近30天', value: () => [dayjs().subtract(30, 'day').startOf('day'), dayjs().endOf('day')] },
+          ]}
+          onChange={(dates) => {
+            const nextRange = dates && dates[0] && dates[1] ? ([dates[0], dates[1]] as [Dayjs, Dayjs]) : null;
+            setTimeRangeInput(nextRange);
+            setPage(1);
+            setApplied({
+              actor: actorInput.trim(),
+              action: actionInput.trim(),
+              app: appInput.trim(),
+              outcome: outcomeInput,
+              startTime: nextRange ? toRFC3339Local(nextRange[0]) : '',
+              endTime: nextRange ? toRFC3339EndLocal(nextRange[1]) : '',
+            });
+          }}
         />
         <Button type="primary" onClick={applyFilters}>
           查询

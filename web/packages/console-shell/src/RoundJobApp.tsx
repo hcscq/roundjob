@@ -18,6 +18,7 @@ import {
   message,
 } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
+import './dayjs';
 import type { MenuProps } from 'antd';
 import {
   ApiOutlined,
@@ -513,6 +514,7 @@ export const RoundJobApp: React.FC<RoundJobAppProps> = ({ extraPlugins = [], bra
         return (
           <JobsPage
             manifest={manifest}
+            onNavigate={navigate}
             onTriggered={(log) => {
               setPendingOpenLog(log);
               navigate('/logs');

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from 'antd';
-import { FileTextOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Button, DatePicker, Input, Select, Space, Switch, Table, Tag, Tooltip, Typography, message } from 'antd';
+import { FileTextOutlined, LineChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
+import { JobTrendDrawer, type JobTrendTarget } from '../components/JobTrendDrawer';
 import { LogStreamDrawer } from '../components/LogStreamDrawer';
+import { dayjs, type Dayjs, parseDateTimeRangeStrings, toRFC3339EndLocal, toRFC3339Local } from '../dayjs';
 import {
   TAG_NO_MARGIN,
   formatDateTime,
@@ -19,9 +21,11 @@ interface LogFilterState {
   app: string;
   jobId: string;
   statusFilter: string;
+  startTime: string;
+  endTime: string;
 }
 
-const emptyFilter: LogFilterState = { app: '', jobId: '', statusFilter: '' };
+const emptyFilter: LogFilterState = { app: '', jobId: '', statusFilter: '', startTime: '', endTime: '' };
 
 function parseFilterFromSearch(search?: string): LogFilterState {
   const sp = new URLSearchParams(search || '');
@@ -30,6 +34,8 @@ function parseFilterFromSearch(search?: string): LogFilterState {
   const status = (sp.get('status') || '').trim().toLowerCase();
   const handleCode = (sp.get('handleCode') || '').trim();
   const triggerCode = (sp.get('triggerCode') || '').trim();
+  const startTime = (sp.get('startTime') || '').trim();
+  const endTime = (sp.get('endTime') || '').trim();
 
   let statusFilter = '';
   if (status === 'failed' || status === 'running' || status === 'success') {
@@ -45,7 +51,7 @@ function parseFilterFromSearch(search?: string): LogFilterState {
   } else if (triggerCode === '500') {
     statusFilter = 'trigger:500';
   }
-  return { app, jobId, statusFilter };
+  return { app, jobId, statusFilter, startTime, endTime };
 }
 
 function buildSearchFromFilter(f: LogFilterState): string {
@@ -61,6 +67,8 @@ function buildSearchFromFilter(f: LogFilterState): string {
   } else if (f.statusFilter === 'trigger:500') {
     q.set('triggerCode', '500');
   }
+  if (f.startTime.trim()) q.set('startTime', f.startTime.trim());
+  if (f.endTime.trim()) q.set('endTime', f.endTime.trim());
   const qs = q.toString();
   return qs ? `?${qs}` : '';
 }
@@ -77,6 +85,8 @@ function appendFilterParams(q: URLSearchParams, filter: LogFilterState) {
   } else if (filter.statusFilter === 'trigger:500') {
     q.set('triggerCode', '500');
   }
+  if (filter.startTime.trim()) q.set('startTime', filter.startTime.trim());
+  if (filter.endTime.trim()) q.set('endTime', filter.endTime.trim());
 }
 
 export const LogsPage: React.FC<{
@@ -95,12 +105,16 @@ export const LogsPage: React.FC<{
   const [appInput, setAppInput] = useState(initialFilter.app);
   const [jobIdInput, setJobIdInput] = useState(initialFilter.jobId);
   const [statusInput, setStatusInput] = useState(initialFilter.statusFilter);
+  const [timeRangeInput, setTimeRangeInput] = useState<[Dayjs, Dayjs] | null>(() =>
+    parseDateTimeRangeStrings(initialFilter.startTime, initialFilter.endTime),
+  );
   const [applied, setApplied] = useState<LogFilterState>(initialFilter);
   const prevNavSeqRef = useRef(navSeq);
 
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [loading, setLoading] = useState(false);
   const [activeLog, setActiveLog] = useState<JobLogRecord | null>(initialOpenLog || null);
+  const [trendTarget, setTrendTarget] = useState<JobTrendTarget | null>(null);
 
   useEffect(() => {
     if (initialOpenLog) {
@@ -115,6 +129,7 @@ export const LogsPage: React.FC<{
     setAppInput(next.app);
     setJobIdInput(next.jobId);
     setStatusInput(next.statusFilter);
+    setTimeRangeInput(parseDateTimeRangeStrings(next.startTime, next.endTime));
     setPage(1);
     setApplied(next);
   }, [navSeq, search]);
@@ -154,6 +169,8 @@ export const LogsPage: React.FC<{
       app: appInput.trim(),
       jobId: jobIdInput.trim(),
       statusFilter: statusInput,
+      startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
+      endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
     };
     setPage(1);
     setApplied(next);
@@ -164,6 +181,7 @@ export const LogsPage: React.FC<{
     setAppInput('');
     setJobIdInput('');
     setStatusInput('');
+    setTimeRangeInput(null);
     setPage(1);
     setApplied(emptyFilter);
     onSyncSearch?.('');
@@ -173,10 +191,14 @@ export const LogsPage: React.FC<{
     appInput.trim() ||
       jobIdInput.trim() ||
       statusInput ||
+      timeRangeInput ||
       applied.app ||
       applied.jobId ||
-      applied.statusFilter,
+      applied.statusFilter ||
+      applied.startTime ||
+      applied.endTime,
   );
+  const parsedFilteredJobId = /^\d+$/.test(applied.jobId) ? Number(applied.jobId) : 0;
 
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
@@ -200,7 +222,7 @@ export const LogsPage: React.FC<{
           />
           <Select
             allowClear
-            style={{ width: 180 }}
+            style={{ width: 170 }}
             placeholder="全部状态"
             value={statusInput || undefined}
             onChange={(v) => {
@@ -209,6 +231,8 @@ export const LogsPage: React.FC<{
                 app: appInput.trim(),
                 jobId: jobIdInput.trim(),
                 statusFilter: nextVal,
+                startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
+                endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
               };
               setStatusInput(nextVal);
               setPage(1);
@@ -224,10 +248,54 @@ export const LogsPage: React.FC<{
               { label: '仅触发失败 (500)', value: 'trigger:500' },
             ]}
           />
+          <DatePicker.RangePicker
+            showTime
+            allowClear
+            format="YYYY-MM-DD HH:mm:ss"
+            style={{ width: 340 }}
+            placeholder={['触发开始时间', '触发结束时间']}
+            value={timeRangeInput}
+            presets={[
+              { label: '近1小时', value: () => [dayjs().subtract(1, 'hour'), dayjs()] },
+              { label: '今天', value: () => [dayjs().startOf('day'), dayjs().endOf('day')] },
+              { label: '近24小时', value: () => [dayjs().subtract(24, 'hour'), dayjs()] },
+              { label: '近7天', value: () => [dayjs().subtract(7, 'day').startOf('day'), dayjs().endOf('day')] },
+              { label: '近30天', value: () => [dayjs().subtract(30, 'day').startOf('day'), dayjs().endOf('day')] },
+            ]}
+            onChange={(dates) => {
+              const nextRange = dates && dates[0] && dates[1] ? ([dates[0], dates[1]] as [Dayjs, Dayjs]) : null;
+              setTimeRangeInput(nextRange);
+              const next: LogFilterState = {
+                app: appInput.trim(),
+                jobId: jobIdInput.trim(),
+                statusFilter: statusInput,
+                startTime: nextRange ? toRFC3339Local(nextRange[0]) : '',
+                endTime: nextRange ? toRFC3339EndLocal(nextRange[1]) : '',
+              };
+              setPage(1);
+              setApplied(next);
+              onSyncSearch?.(buildSearchFromFilter(next));
+            }}
+          />
           <Button type="primary" onClick={applyFilters}>
             查询
           </Button>
           {hasFilter ? <Button onClick={resetFilters}>重置</Button> : null}
+          {parsedFilteredJobId > 0 ? (
+            <Button
+              icon={<LineChartOutlined />}
+              onClick={() =>
+                setTrendTarget({
+                  id: parsedFilteredJobId,
+                  appName: items[0]?.appName || applied.app || undefined,
+                  executorHandler: items[0]?.executorHandler,
+                  executorType: items[0]?.executorType,
+                })
+              }
+            >
+              任务 #{parsedFilteredJobId} 趋势
+            </Button>
+          ) : null}
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load(page, pageSize, applied)}>
             刷新
           </Button>
@@ -298,7 +366,26 @@ export const LogsPage: React.FC<{
           {
             title: 'JobID',
             dataIndex: 'jobId',
-            width: 62,
+            width: 68,
+            render: (id: number, r) => (
+              <Tooltip title={`点击查看任务 #${id} 执行趋势`}>
+                <Button
+                  type="link"
+                  size="small"
+                  style={{ paddingInline: 0, height: 'auto' }}
+                  onClick={() =>
+                    setTrendTarget({
+                      id,
+                      appName: r.appName,
+                      executorHandler: r.executorHandler,
+                      executorType: r.executorType,
+                    })
+                  }
+                >
+                  {id}
+                </Button>
+              </Tooltip>
+            ),
           },
           {
             title: '触发时间',
@@ -427,6 +514,29 @@ export const LogsPage: React.FC<{
           void load(1, pageSize, applied);
         }}
         onChanged={() => void load(page, pageSize, applied)}
+      />
+
+      <JobTrendDrawer
+        job={trendTarget}
+        open={Boolean(trendTarget)}
+        onClose={() => setTrendTarget(null)}
+        onOpenLogs={(jobId, startTime, endTime) => {
+          setTrendTarget(null);
+          const next: LogFilterState = {
+            app: '',
+            jobId: String(jobId),
+            statusFilter: '',
+            startTime: startTime || '',
+            endTime: endTime || '',
+          };
+          setAppInput('');
+          setJobIdInput(next.jobId);
+          setStatusInput('');
+          setTimeRangeInput(parseDateTimeRangeStrings(next.startTime, next.endTime));
+          setPage(1);
+          setApplied(next);
+          onSyncSearch?.(buildSearchFromFilter(next));
+        }}
       />
     </Space>
   );

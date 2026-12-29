@@ -71,11 +71,15 @@ export interface FieldSchema {
     | 'bool'
     | 'date'
     | 'datetime'
+    | 'month'
+    | 'date_list'
+    | 'date_range'
     | 'enum'
     | 'string_list'
     | 'enum_list'
     | 'json'
     | string;
+  format?: string;
   required?: boolean;
   default?: unknown;
   enum?: string[];
@@ -371,4 +375,55 @@ export interface ConsoleBranding {
   title?: string;
   subtitle?: string;
   footer?: string;
+}
+
+export interface JobTrendSummary {
+  totalCount: number;
+  successCount: number;
+  failedCount: number;
+  runningCount: number;
+  timeoutCount: number;
+  triggerFailedCount: number;
+  handleFailedCount: number;
+  successRate: number | null;
+  completedCount: number;
+  avgDurationMs: number | null;
+  p50DurationMs: number | null;
+  p95DurationMs: number | null;
+  maxDurationMs: number | null;
+  minDurationMs: number | null;
+}
+
+export interface JobTrendBucket {
+  bucketStart: string;
+  bucketEnd: string;
+  label: string;
+  totalCount: number;
+  successCount: number;
+  failedCount: number;
+  runningCount: number;
+  timeoutCount: number;
+  triggerFailedCount: number;
+  handleFailedCount: number;
+  completedCount: number;
+  avgDurationMs: number | null;
+  p50DurationMs: number | null;
+  p95DurationMs: number | null;
+  maxDurationMs: number | null;
+  minDurationMs: number | null;
+}
+
+export interface JobTrendResponse {
+  jobId: number;
+  appName: string;
+  jobDesc: string;
+  executorHandler: string;
+  executorType: string;
+  range: string;
+  granularity: 'hour' | 'day';
+  timezone: string;
+  startTime: string;
+  endTime: string;
+  summary: JobTrendSummary;
+  buckets: JobTrendBucket[];
 }

@@ -40,6 +40,23 @@ export function formatDuration(startIso?: string | null, endIso?: string | null)
   return `${hours}h ${remMins}m`;
 }
 
+export function formatDurationMs(ms?: number | null): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+    return '-';
+  }
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 10) return `${sec.toFixed(1)}s`;
+  const totalSec = Math.round(sec);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins < 60) return `${mins}m ${remSec}s`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins}m`;
+}
+
 export function triggerStatusMeta(code: number): { color: string; label: string } {
   if (code === 200) return { color: 'green', label: '成功 (200)' };
   if (code === 0) return { color: 'blue', label: '待触发' };

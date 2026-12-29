@@ -3,6 +3,7 @@ import {
   AutoComplete,
   Button,
   Col,
+  DatePicker,
   Form,
   Input,
   Modal,
@@ -19,6 +20,7 @@ import {
 } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
+import { dayjs, type Dayjs } from '../dayjs';
 import { TAG_NO_MARGIN, formatDateTime, formatJSONText, validateJSONObjectText } from '../utils';
 import type { PluginManifestResponse, UserGrantRecord } from '../types';
 
@@ -85,7 +87,7 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
       actions: g.actions || [],
       paramBoundsText: g.paramBoundsJson ? JSON.stringify(g.paramBoundsJson, null, 2) : '{}',
       enabled: g.enabled,
-      expiresAtText: g.expiresAt || '',
+      expiresAt: g.expiresAt && dayjs(g.expiresAt).isValid() ? dayjs(g.expiresAt) : null,
       note: g.note || '',
     });
     setModalOpen(true);
@@ -96,6 +98,7 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
     try {
       const vals = await form.validateFields();
       const bounds = vals.paramBoundsText?.trim() ? JSON.parse(vals.paramBoundsText) : {};
+      const expVal = vals.expiresAt as Dayjs | null | undefined;
       const payload = {
         provider: vals.provider || defaultProvider,
         subject: vals.subject,
@@ -105,7 +108,7 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
         actions: vals.actions || [],
         paramBoundsJson: bounds,
         enabled: Boolean(vals.enabled),
-        expiresAt: vals.expiresAtText?.trim() ? vals.expiresAtText.trim() : null,
+        expiresAt: expVal && dayjs.isDayjs(expVal) && expVal.isValid() ? expVal.toISOString() : null,
         note: vals.note || '',
       };
       if (editing) {
@@ -350,8 +353,20 @@ export const GrantsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
           </Form.Item>
           <Row gutter={12}>
             <Col xs={24} sm={16}>
-              <Form.Item name="expiresAtText" label="过期时间 (RFC3339 可选)">
-                <Input placeholder="2027-01-01T00:00:00Z" />
+              <Form.Item name="expiresAt" label="过期时间（可选，RFC3339 传参）">
+                <DatePicker
+                  showTime
+                  allowClear
+                  format="YYYY-MM-DD HH:mm:ss"
+                  style={{ width: '100%' }}
+                  placeholder="留空表示永久有效"
+                  presets={[
+                    { label: '24小时后', value: () => dayjs().add(24, 'hour') },
+                    { label: '7天后', value: () => dayjs().add(7, 'day').endOf('day') },
+                    { label: '30天后', value: () => dayjs().add(30, 'day').endOf('day') },
+                    { label: '90天后', value: () => dayjs().add(90, 'day').endOf('day') },
+                  ]}
+                />
               </Form.Item>
             </Col>
             <Col xs={24} sm={8}>

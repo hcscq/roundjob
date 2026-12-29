@@ -19,8 +19,9 @@ import {
   Typography,
   message,
 } from 'antd';
-import { PlayCircleOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, PlusOutlined, ReloadOutlined, LineChartOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
+import { JobTrendDrawer } from '../components/JobTrendDrawer';
 import { SchemaForm } from '../components/SchemaForm';
 import { TAG_NO_MARGIN, formatDateTime, formatJSONText, validateJSONObjectText } from '../utils';
 import type {
@@ -48,7 +49,8 @@ function isNonEmptyObject(obj?: object | null): boolean {
 export const JobsPage: React.FC<{
   manifest: PluginManifestResponse;
   onTriggered?: (log: JobLogRecord) => void;
-}> = ({ manifest, onTriggered }) => {
+  onNavigate?: (path: string) => void;
+}> = ({ manifest, onTriggered, onNavigate }) => {
   const [jobs, setJobs] = useState<JobRecord[]>([]);
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [total, setTotal] = useState(0);
@@ -72,6 +74,7 @@ export const JobsPage: React.FC<{
   const [triggerSpec, setTriggerSpec] = useState<TriggerSpecResponse | null>(null);
   const [triggerParam, setTriggerParam] = useState('');
   const [triggering, setTriggering] = useState(false);
+  const [trendJob, setTrendJob] = useState<JobRecord | null>(null);
 
   const canWrite = Boolean(manifest.capabilities['job:write']);
   const canTrigger = Boolean(manifest.capabilities['job:trigger']);
@@ -358,7 +361,7 @@ export const JobsPage: React.FC<{
         className="rj-single-line-table"
         loading={loading}
         dataSource={jobs}
-        scroll={{ x: 1000 }}
+        scroll={{ x: 1100 }}
         pagination={{
           current: page,
           pageSize,
@@ -463,7 +466,7 @@ export const JobsPage: React.FC<{
           },
           {
             title: '操作',
-            width: 188,
+            width: 264,
             fixed: 'right',
             render: (_, rec) => (
               <Space size={4} wrap={false}>
@@ -478,6 +481,13 @@ export const JobsPage: React.FC<{
                     触发
                   </Button>
                 )}
+                <Button
+                  size="small"
+                  icon={<LineChartOutlined />}
+                  onClick={() => setTrendJob(rec)}
+                >
+                  趋势
+                </Button>
                 {canWrite && (
                   <>
                     <Button size="small" onClick={() => openEdit(rec)}>
@@ -777,6 +787,19 @@ export const JobsPage: React.FC<{
           </Space>
         )}
       </Modal>
+
+      <JobTrendDrawer
+        job={trendJob}
+        open={Boolean(trendJob)}
+        onClose={() => setTrendJob(null)}
+        onOpenLogs={(jobId, startTime, endTime) => {
+          setTrendJob(null);
+          const q = new URLSearchParams({ jobId: String(jobId) });
+          if (startTime) q.set('startTime', startTime);
+          if (endTime) q.set('endTime', endTime);
+          onNavigate?.(`/logs?${q.toString()}`);
+        }}
+      />
     </Space>
   );
 };

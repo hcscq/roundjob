@@ -8,7 +8,7 @@ export default defineConfig({
     alias: {
       '@roundjob/console-shell': path.resolve(__dirname, '../../../web/packages/console-shell/src/index.ts'),
     },
-    dedupe: ['react', 'react-dom', 'antd', '@ant-design/icons'],
+    dedupe: ['react', 'react-dom', 'antd', '@ant-design/icons', 'dayjs'],
   },
   build: {
     outDir: 'dist',
