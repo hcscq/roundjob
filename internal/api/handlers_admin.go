@@ -388,12 +388,32 @@ func (s *Server) deleteGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listAuditLogs(w http.ResponseWriter, r *http.Request) {
+	loc, err := s.cfg.Location()
+	if err != nil || loc == nil {
+		loc = time.UTC
+	}
+	startT, _, err := parseQueryTime(r.URL.Query().Get("startTime"), loc, false)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid startTime: "+err.Error())
+		return
+	}
+	endT, _, err := parseQueryTime(r.URL.Query().Get("endTime"), loc, true)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid endTime: "+err.Error())
+		return
+	}
+	if startT != nil && endT != nil && startT.After(*endT) {
+		writeErr(w, http.StatusBadRequest, "startTime cannot be later than endTime")
+		return
+	}
 	f := store.AuditFilter{
 		ActorSubject: strings.TrimSpace(r.URL.Query().Get("actor")),
 		Action:       strings.TrimSpace(r.URL.Query().Get("action")),
 		ResourceType: strings.TrimSpace(r.URL.Query().Get("resourceType")),
 		AppName:      strings.TrimSpace(r.URL.Query().Get("app")),
 		Outcome:      strings.TrimSpace(r.URL.Query().Get("outcome")),
+		StartTime:    startT,
+		EndTime:      endT,
 		Page:         queryInt(r, "page", 1),
 		PageSize:     queryInt(r, "pageSize", 20),
 	}

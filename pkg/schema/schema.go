@@ -12,6 +12,9 @@ const (
 	FieldBool       FieldType = "bool"
 	FieldDate       FieldType = "date"
 	FieldDateTime   FieldType = "datetime"
+	FieldMonth      FieldType = "month"
+	FieldDateList   FieldType = "date_list"
+	FieldDateRange  FieldType = "date_range"
 	FieldEnum       FieldType = "enum"
 	FieldStringList FieldType = "string_list"
 	FieldEnumList   FieldType = "enum_list"
@@ -25,6 +28,7 @@ type FieldSchema struct {
 	Label          string    `json:"label"`
 	LabelEn        string    `json:"labelEn,omitempty"`
 	Type           FieldType `json:"type"`
+	Format         string    `json:"format,omitempty"`
 	Required       bool      `json:"required,omitempty"`
 	Min            *float64  `json:"min,omitempty"`
 	Max            *float64  `json:"max,omitempty"`
@@ -109,12 +113,43 @@ func fieldToJSONSchema(f FieldSchema) map[string]any {
 	case FieldDate:
 		prop["type"] = "string"
 		prop["format"] = "date"
+		if f.Format != "" {
+			prop["x-date-format"] = f.Format
+		}
 		if f.Pattern != "" {
 			prop["pattern"] = f.Pattern
 		}
 	case FieldDateTime:
 		prop["type"] = "string"
 		prop["format"] = "date-time"
+		if f.Format != "" {
+			prop["x-date-format"] = f.Format
+		}
+		if f.Pattern != "" {
+			prop["pattern"] = f.Pattern
+		}
+	case FieldMonth:
+		prop["type"] = "string"
+		prop["format"] = "month"
+		if f.Format != "" {
+			prop["x-date-format"] = f.Format
+		}
+		if f.Pattern != "" {
+			prop["pattern"] = f.Pattern
+		}
+	case FieldDateList:
+		prop["type"] = "array"
+		items := map[string]any{"type": "string", "format": "date"}
+		if f.Format != "" {
+			prop["x-date-format"] = f.Format
+		}
+		prop["items"] = items
+	case FieldDateRange:
+		prop["type"] = "string"
+		prop["format"] = "date-range"
+		if f.Format != "" {
+			prop["x-date-format"] = f.Format
+		}
 		if f.Pattern != "" {
 			prop["pattern"] = f.Pattern
 		}

@@ -1049,6 +1049,26 @@ func (s *Server) listLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	loc, err := s.cfg.Location()
+	if err != nil || loc == nil {
+		loc = time.UTC
+	}
+	startT, _, err := parseQueryTime(r.URL.Query().Get("startTime"), loc, false)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid startTime: "+err.Error())
+		return
+	}
+	endT, _, err := parseQueryTime(r.URL.Query().Get("endTime"), loc, true)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid endTime: "+err.Error())
+		return
+	}
+	if startT != nil && endT != nil && startT.After(*endT) {
+		writeErr(w, http.StatusBadRequest, "startTime cannot be later than endTime")
+		return
+	}
+	f.StartTime = startT
+	f.EndTime = endT
 	p, isActive := s.currentPrincipal(r)
 	baseRead, err := s.repo.HasPermission(r.Context(), p.Role, "job:read")
 	if err != nil {
@@ -1390,6 +1410,232 @@ func (s *Server) retryLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res.Log)
+}
+
+func (s *Server) jobTrends(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	j, err := s.repo.GetJob(r.Context(), id)
+	if err != nil {
+		s.mapStore(w, err)
+		return
+	}
+	p, isActive := s.currentPrincipal(r)
+	scope := pkgauth.ResourceScope{
+		PluginID: s.pluginIDForExecutor(j.ExecutorType),
+		AppName:  j.AppName,
+		Handler:  j.ExecutorHandler,
+		JobID:    j.ID,
+	}
+	canRead, _, err := s.authorizeScope(r.Context(), p, isActive, scope, "job:read")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "permission check failed")
+		return
+	}
+	canTrig, _, err := s.authorizeScope(r.Context(), p, isActive, scope, "job:trigger")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "permission check failed")
+		return
+	}
+	if !canRead && !canTrig {
+		writeErr(w, http.StatusForbidden, "forbidden")
+		return
+	}
+
+	cfgLoc, err := s.cfg.Location()
+	if err != nil {
+		cfgLoc = time.UTC
+	}
+	tzName, loc, err := resolveTrendLocation(r.URL.Query().Get("tz"), cfgLoc)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	q := r.URL.Query()
+	startRaw := strings.TrimSpace(q.Get("startTime"))
+	endRaw := strings.TrimSpace(q.Get("endTime"))
+	var (
+		from               time.Time
+		rawTo              time.Time
+		to                 time.Time
+		rangeLabel         string
+		hasExplicitEndTime bool
+		endIsDateOnly      bool
+	)
+	if startRaw != "" || endRaw != "" {
+		if startRaw == "" {
+			writeErr(w, http.StatusBadRequest, "startTime is required when endTime is provided")
+			return
+		}
+		startT, _, err := parseQueryTime(startRaw, loc, false)
+		if err != nil || startT == nil {
+			writeErr(w, http.StatusBadRequest, "invalid startTime")
+			return
+		}
+		from = startT.In(loc)
+		if endRaw == "" {
+			rawTo = time.Now().In(loc)
+		} else {
+			endT, isDateOnly, err := parseQueryTime(endRaw, loc, false)
+			if err != nil || endT == nil {
+				writeErr(w, http.StatusBadRequest, "invalid endTime")
+				return
+			}
+			hasExplicitEndTime = true
+			endIsDateOnly = isDateOnly
+			if isDateOnly {
+				rawTo = endT.In(loc).AddDate(0, 0, 1)
+			} else {
+				rawTo = endT.In(loc)
+			}
+		}
+		if !from.Before(rawTo) {
+			writeErr(w, http.StatusBadRequest, "startTime must be before endTime")
+			return
+		}
+		if rawTo.Sub(from) > 366*24*time.Hour {
+			writeErr(w, http.StatusBadRequest, "custom time range cannot exceed 366 days")
+			return
+		}
+		rangeLabel = "custom"
+	} else {
+		rangeParam := strings.ToLower(strings.TrimSpace(q.Get("range")))
+		if rangeParam == "" {
+			rangeParam = "7d"
+		}
+		nowLoc := time.Now().In(loc)
+		tomorrow := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
+		switch rangeParam {
+		case "24h":
+			endHour := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), nowLoc.Hour(), 0, 0, 0, loc).Add(time.Hour)
+			from = endHour.Add(-24 * time.Hour)
+			rawTo = endHour
+		case "7d":
+			from = tomorrow.AddDate(0, 0, -7)
+			rawTo = tomorrow
+		case "30d":
+			from = tomorrow.AddDate(0, 0, -30)
+			rawTo = tomorrow
+		case "90d":
+			from = tomorrow.AddDate(0, 0, -90)
+			rawTo = tomorrow
+		default:
+			writeErr(w, http.StatusBadRequest, "invalid range (expected 24h, 7d, 30d, or 90d)")
+			return
+		}
+		rangeLabel = rangeParam
+	}
+
+	gran := strings.ToLower(strings.TrimSpace(q.Get("granularity")))
+	if gran == "" || gran == "auto" {
+		if rawTo.Sub(from) <= 48*time.Hour {
+			gran = "hour"
+		} else {
+			gran = "day"
+		}
+	} else if gran != "hour" && gran != "day" {
+		writeErr(w, http.StatusBadRequest, "invalid granularity (expected auto, hour, or day)")
+		return
+	}
+	if gran == "hour" && rawTo.Sub(from) > 7*24*time.Hour+time.Hour {
+		writeErr(w, http.StatusBadRequest, "hourly granularity supports at most 7 days")
+		return
+	}
+
+	if hasExplicitEndTime && !endIsDateOnly {
+		bucketBase := store.TruncateToBucket(rawTo, gran, loc)
+		if rawTo.Equal(bucketBase) {
+			to = rawTo
+		} else {
+			var nextBound time.Time
+			if gran == "hour" {
+				nextBound = bucketBase.Add(time.Hour)
+			} else {
+				nextBound = bucketBase.AddDate(0, 0, 1)
+			}
+			to = rawTo.Add(time.Microsecond)
+			if to.After(nextBound) {
+				to = nextBound
+			}
+		}
+	} else {
+		to = rawTo
+	}
+
+	res, err := s.repo.JobTrend(r.Context(), store.JobTrendQuery{
+		JobID:       j.ID,
+		From:        from.UTC(),
+		To:          to.UTC(),
+		Granularity: gran,
+		Timezone:    tzName,
+		Location:    loc,
+	})
+	if err != nil {
+		s.mapStore(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobId":           j.ID,
+		"appName":         j.AppName,
+		"jobDesc":         j.JobDesc,
+		"executorHandler": j.ExecutorHandler,
+		"executorType":    store.EffectiveExecutorType(j.ExecutorType),
+		"range":           rangeLabel,
+		"granularity":     gran,
+		"timezone":        tzName,
+		"startTime":       from.In(loc).Format(time.RFC3339),
+		"endTime":         to.In(loc).Format(time.RFC3339),
+		"summary":         res.Summary,
+		"buckets":         res.Buckets,
+	})
+}
+
+func parseQueryTime(raw string, loc *time.Location, endOfDay bool) (*time.Time, bool, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false, nil
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	if len(s) == 10 {
+		t, err := time.ParseInLocation("2006-01-02", s, loc)
+		if err != nil || t.Format("2006-01-02") != s {
+			return nil, false, fmt.Errorf("expected YYYY-MM-DD or RFC3339 timestamp")
+		}
+		if endOfDay {
+			eod := time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 999999999, loc)
+			return &eod, true, nil
+		}
+		return &t, true, nil
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return &t, false, nil
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return &t, false, nil
+	}
+	return nil, false, fmt.Errorf("expected YYYY-MM-DD or RFC3339 timestamp")
+}
+
+func resolveTrendLocation(tzParam string, cfgLoc *time.Location) (string, *time.Location, error) {
+	tz := strings.TrimSpace(tzParam)
+	if tz != "" {
+		if strings.EqualFold(tz, "Local") {
+			return "", nil, fmt.Errorf("tz cannot be 'Local'; specify an IANA timezone such as Asia/Shanghai or UTC")
+		}
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			return "", nil, fmt.Errorf("invalid timezone %q", tz)
+		}
+		return tz, loc, nil
+	}
+	name, loc := store.NormalizeTrendLocation("", cfgLoc)
+	return name, loc, nil
 }
 
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {

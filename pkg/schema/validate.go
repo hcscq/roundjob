@@ -14,8 +14,6 @@ import (
 	"github.com/roundjob/roundjob/pkg/auth"
 )
 
-var dateRegexp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-
 // ValidationOptions conveys target task capabilities and scope-filtering keys.
 type ValidationOptions struct {
 	SupportsParams    bool
@@ -59,8 +57,85 @@ func ParseParamSchema(raw []byte) (ParamSchema, error) {
 				return ParamSchema{}, fmt.Errorf("field %q invalid optionsEndpoint: %w", f.Key, err)
 			}
 		}
+		if err := validateFieldFormat(f); err != nil {
+			return ParamSchema{}, fmt.Errorf("field %q: %w", f.Key, err)
+		}
 	}
 	return s, nil
+}
+
+func dateFormatLayout(fmtStr string) (goLayout string, canonical string, err error) {
+	switch strings.TrimSpace(fmtStr) {
+	case "", "YYYY-MM-DD":
+		return "2006-01-02", "YYYY-MM-DD", nil
+	case "YYYYMMDD":
+		return "20060102", "YYYYMMDD", nil
+	case "YYYY/MM/DD":
+		return "2006/01/02", "YYYY/MM/DD", nil
+	default:
+		return "", "", fmt.Errorf("unsupported date format %q (allowed: YYYY-MM-DD, YYYYMMDD, YYYY/MM/DD)", fmtStr)
+	}
+}
+
+func monthFormatLayout(fmtStr string) (goLayout string, canonical string, err error) {
+	switch strings.TrimSpace(fmtStr) {
+	case "", "YYYY-MM":
+		return "2006-01", "YYYY-MM", nil
+	case "YYYYMM":
+		return "200601", "YYYYMM", nil
+	case "YYYY/MM":
+		return "2006/01", "YYYY/MM", nil
+	default:
+		return "", "", fmt.Errorf("unsupported month format %q (allowed: YYYY-MM, YYYYMM, YYYY/MM)", fmtStr)
+	}
+}
+
+func dateTimeFormatLayout(fmtStr string) (goLayout string, canonical string, err error) {
+	switch strings.TrimSpace(fmtStr) {
+	case "", "RFC3339":
+		return time.RFC3339, "RFC3339", nil
+	case "YYYY-MM-DD HH:mm:ss":
+		return "2006-01-02 15:04:05", "YYYY-MM-DD HH:mm:ss", nil
+	case "YYYY-MM-DDTHH:mm:ss":
+		return "2006-01-02T15:04:05", "YYYY-MM-DDTHH:mm:ss", nil
+	default:
+		return "", "", fmt.Errorf("unsupported datetime format %q (allowed: RFC3339, YYYY-MM-DD HH:mm:ss, YYYY-MM-DDTHH:mm:ss)", fmtStr)
+	}
+}
+
+func dateRangeFormatSpec(fmtStr string) (elemLayout string, sep string, canonical string, err error) {
+	switch strings.TrimSpace(fmtStr) {
+	case "", "YYYY-MM-DD,YYYY-MM-DD":
+		return "2006-01-02", ",", "YYYY-MM-DD,YYYY-MM-DD", nil
+	case "YYYY-MM-DD~YYYY-MM-DD":
+		return "2006-01-02", "~", "YYYY-MM-DD~YYYY-MM-DD", nil
+	case "YYYYMMDD-YYYYMMDD":
+		return "20060102", "-", "YYYYMMDD-YYYYMMDD", nil
+	default:
+		return "", "", "", fmt.Errorf("unsupported date_range format %q (allowed: YYYY-MM-DD,YYYY-MM-DD, YYYY-MM-DD~YYYY-MM-DD, YYYYMMDD-YYYYMMDD)", fmtStr)
+	}
+}
+
+func validateFieldFormat(f FieldSchema) error {
+	if strings.TrimSpace(f.Format) == "" {
+		return nil
+	}
+	switch f.Type {
+	case FieldDate, FieldDateList:
+		_, _, err := dateFormatLayout(f.Format)
+		return err
+	case FieldMonth:
+		_, _, err := monthFormatLayout(f.Format)
+		return err
+	case FieldDateTime:
+		_, _, err := dateTimeFormatLayout(f.Format)
+		return err
+	case FieldDateRange:
+		_, _, _, err := dateRangeFormatSpec(f.Format)
+		return err
+	default:
+		return fmt.Errorf("format is only supported for date, datetime, month, date_list, and date_range fields")
+	}
 }
 
 func validateOptionsEndpoint(ep string) error {
@@ -527,8 +602,10 @@ func validateTimeWindow(m map[string]any, ps ParamSchema, bounds *auth.ParamBoun
 	}
 
 	lookbackKeys := []string{"days", "lookback_days", "lookbackDays"}
+	fieldByKey := make(map[string]FieldSchema, len(ps.Fields))
 	var startKey, endKey string
 	for _, f := range ps.Fields {
+		fieldByKey[f.Key] = f
 		switch f.TimeWindowRole {
 		case "lookback_days":
 			if !slices.Contains(lookbackKeys, f.Key) {
@@ -552,11 +629,56 @@ func validateTimeWindow(m map[string]any, ps ParamSchema, bounds *auth.ParamBoun
 		}
 	}
 
+	parseWindowBoundary := func(key string, raw string) (time.Time, string, error) {
+		trimmed := strings.TrimSpace(raw)
+		if f, ok := fieldByKey[key]; ok {
+			switch f.Type {
+			case FieldDate:
+				layout, canonical, err := dateFormatLayout(f.Format)
+				if err != nil {
+					return time.Time{}, "", err
+				}
+				t, err := time.Parse(layout, trimmed)
+				if err != nil || t.Format(layout) != trimmed {
+					return time.Time{}, canonical, fmt.Errorf("invalid %s date", canonical)
+				}
+				return t, canonical, nil
+			case FieldDateTime:
+				layout, canonical, err := dateTimeFormatLayout(f.Format)
+				if err != nil {
+					return time.Time{}, "", err
+				}
+				var t time.Time
+				if canonical == "RFC3339" {
+					t, err = time.Parse(time.RFC3339, trimmed)
+				} else {
+					t, err = time.Parse(layout, trimmed)
+					if err == nil && t.Format(layout) != trimmed {
+						err = fmt.Errorf("format mismatch")
+					}
+				}
+				if err != nil {
+					return time.Time{}, canonical, fmt.Errorf("invalid %s datetime", canonical)
+				}
+				return t, canonical, nil
+			}
+		}
+		t, err := time.Parse("2006-01-02", trimmed)
+		if err != nil || t.Format("2006-01-02") != trimmed {
+			return time.Time{}, "YYYY-MM-DD", fmt.Errorf("invalid YYYY-MM-DD date")
+		}
+		return t, "YYYY-MM-DD", nil
+	}
+
 	pairs := [][2]string{}
 	if startKey != "" && endKey != "" {
 		pairs = append(pairs, [2]string{startKey, endKey})
 	}
-	pairs = append(pairs, [2]string{"start_date", "end_date"}, [2]string{"startDate", "endDate"})
+	for _, defaultPair := range [][2]string{{"start_date", "end_date"}, {"startDate", "endDate"}} {
+		if defaultPair[0] != startKey || defaultPair[1] != endKey {
+			pairs = append(pairs, defaultPair)
+		}
+	}
 
 	for _, pair := range pairs {
 		sdRaw, hasS := m[pair[0]]
@@ -570,12 +692,19 @@ func validateTimeWindow(m map[string]any, ps ParamSchema, bounds *auth.ParamBoun
 		sd, ok1 := sdRaw.(string)
 		ed, ok2 := edRaw.(string)
 		if !ok1 || !ok2 {
-			return fmt.Errorf("%s and %s must be YYYY-MM-DD strings", pair[0], pair[1])
+			return fmt.Errorf("%s and %s must be date strings", pair[0], pair[1])
 		}
-		startT, err1 := time.Parse("2006-01-02", strings.TrimSpace(sd))
-		endT, err2 := time.Parse("2006-01-02", strings.TrimSpace(ed))
+		startT, canon1, err1 := parseWindowBoundary(pair[0], sd)
+		endT, canon2, err2 := parseWindowBoundary(pair[1], ed)
 		if err1 != nil || err2 != nil {
-			return fmt.Errorf("%s and %s must be valid YYYY-MM-DD dates", pair[0], pair[1])
+			expectedFmt := canon1
+			if expectedFmt == "" {
+				expectedFmt = canon2
+			}
+			if expectedFmt == "" {
+				expectedFmt = "YYYY-MM-DD"
+			}
+			return fmt.Errorf("%s and %s must be valid %s dates", pair[0], pair[1], expectedFmt)
 		}
 		if startT.After(endT) {
 			return fmt.Errorf("%s cannot be later than %s", pair[0], pair[1])
@@ -587,7 +716,78 @@ func validateTimeWindow(m map[string]any, ps ParamSchema, bounds *auth.ParamBoun
 			}
 		}
 	}
+
+	for _, f := range ps.Fields {
+		rawVal, exists := m[f.Key]
+		if !exists || isEmptyVal(rawVal) {
+			continue
+		}
+		switch f.Type {
+		case FieldDateRange:
+			s, ok := rawVal.(string)
+			if !ok {
+				continue
+			}
+			startT, endT, _, _, _, err := parseDateRangeValue(f, s)
+			if err != nil {
+				return fmt.Errorf("parameter %q: %w", f.Key, err)
+			}
+			if maxDays > 0 {
+				spanDays := int(endT.Sub(startT).Hours()/24) + 1
+				if spanDays > maxDays {
+					return fmt.Errorf("parameter %q span (%d days) exceeds authorized limit (%d days)", f.Key, spanDays, maxDays)
+				}
+			}
+		case FieldDateList:
+			if maxDays > 0 {
+				list, err := toStringList(rawVal)
+				if err == nil && len(list) > maxDays {
+					return fmt.Errorf("parameter %q (%d dates) exceeds authorized limit (%d days)", f.Key, len(list), maxDays)
+				}
+			}
+		case FieldMonth:
+			if maxDays > 0 {
+				s, ok := rawVal.(string)
+				if !ok {
+					continue
+				}
+				layout, _, err := monthFormatLayout(f.Format)
+				if err != nil {
+					continue
+				}
+				if t, err := time.Parse(layout, strings.TrimSpace(s)); err == nil {
+					daysInMonth := time.Date(t.Year(), t.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+					if daysInMonth > maxDays {
+						return fmt.Errorf("parameter %q (%d days in month) exceeds authorized limit (%d days)", f.Key, daysInMonth, maxDays)
+					}
+				}
+			}
+		}
+	}
 	return nil
+}
+
+func parseDateRangeValue(f FieldSchema, raw string) (startT, endT time.Time, startStr, endStr, sep string, err error) {
+	elemLayout, sep, canonical, err := dateRangeFormatSpec(f.Format)
+	if err != nil {
+		return time.Time{}, time.Time{}, "", "", "", err
+	}
+	s := strings.TrimSpace(raw)
+	parts := strings.Split(s, sep)
+	if len(parts) != 2 {
+		return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("must match %s", canonical)
+	}
+	startStr = strings.TrimSpace(parts[0])
+	endStr = strings.TrimSpace(parts[1])
+	startT, err1 := time.Parse(elemLayout, startStr)
+	endT, err2 := time.Parse(elemLayout, endStr)
+	if err1 != nil || err2 != nil || startT.Format(elemLayout) != startStr || endT.Format(elemLayout) != endStr {
+		return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("must contain valid %s dates", canonical)
+	}
+	if startT.After(endT) {
+		return time.Time{}, time.Time{}, "", "", "", fmt.Errorf("start date cannot be later than end date")
+	}
+	return startT, endT, startStr, endStr, sep, nil
 }
 
 func normalizeField(f FieldSchema, raw any) (any, error) {
@@ -595,27 +795,115 @@ func normalizeField(f FieldSchema, raw any) (any, error) {
 	case FieldDate:
 		s, ok := raw.(string)
 		if !ok {
-			return nil, fmt.Errorf("must be a YYYY-MM-DD string")
+			return nil, fmt.Errorf("must be a date string")
+		}
+		layout, canonical, err := dateFormatLayout(f.Format)
+		if err != nil {
+			return nil, err
 		}
 		s = strings.TrimSpace(s)
-		if !dateRegexp.MatchString(s) {
-			return nil, fmt.Errorf("must match YYYY-MM-DD")
+		t, err := time.Parse(layout, s)
+		if err != nil || t.Format(layout) != s {
+			return nil, fmt.Errorf("must match valid %s date", canonical)
 		}
-		if _, err := time.Parse("2006-01-02", s); err != nil {
-			return nil, fmt.Errorf("invalid calendar date")
+		if f.Pattern != "" {
+			re, err := regexp.Compile(f.Pattern)
+			if err != nil || !re.MatchString(s) {
+				return nil, fmt.Errorf("does not match pattern %s", f.Pattern)
+			}
 		}
 		return s, nil
 
 	case FieldDateTime:
 		s, ok := raw.(string)
 		if !ok {
-			return nil, fmt.Errorf("must be an RFC3339 string")
+			return nil, fmt.Errorf("must be a datetime string")
+		}
+		layout, canonical, err := dateTimeFormatLayout(f.Format)
+		if err != nil {
+			return nil, err
 		}
 		s = strings.TrimSpace(s)
-		if _, err := time.Parse(time.RFC3339, s); err != nil {
-			return nil, fmt.Errorf("invalid RFC3339 timestamp")
+		if canonical == "RFC3339" {
+			if _, err := time.Parse(time.RFC3339, s); err != nil {
+				return nil, fmt.Errorf("invalid RFC3339 timestamp")
+			}
+		} else {
+			t, err := time.Parse(layout, s)
+			if err != nil || t.Format(layout) != s {
+				return nil, fmt.Errorf("must match valid %s datetime", canonical)
+			}
+		}
+		if f.Pattern != "" {
+			re, err := regexp.Compile(f.Pattern)
+			if err != nil || !re.MatchString(s) {
+				return nil, fmt.Errorf("does not match pattern %s", f.Pattern)
+			}
 		}
 		return s, nil
+
+	case FieldMonth:
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("must be a month string")
+		}
+		layout, canonical, err := monthFormatLayout(f.Format)
+		if err != nil {
+			return nil, err
+		}
+		s = strings.TrimSpace(s)
+		t, err := time.Parse(layout, s)
+		if err != nil || t.Format(layout) != s {
+			return nil, fmt.Errorf("must match valid %s month", canonical)
+		}
+		if f.Pattern != "" {
+			re, err := regexp.Compile(f.Pattern)
+			if err != nil || !re.MatchString(s) {
+				return nil, fmt.Errorf("does not match pattern %s", f.Pattern)
+			}
+		}
+		return s, nil
+
+	case FieldDateList:
+		list, err := toStringList(raw)
+		if err != nil {
+			return nil, err
+		}
+		layout, canonical, err := dateFormatLayout(f.Format)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, 0, len(list))
+		seen := make(map[string]struct{}, len(list))
+		for _, item := range list {
+			t, err := time.Parse(layout, item)
+			if err != nil || t.Format(layout) != item {
+				return nil, fmt.Errorf("item %q must match valid %s date", item, canonical)
+			}
+			if _, dup := seen[item]; !dup {
+				seen[item] = struct{}{}
+				out = append(out, item)
+			}
+		}
+		return out, nil
+
+	case FieldDateRange:
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("must be a date range string")
+		}
+		_, _, startStr, endStr, sep, err := parseDateRangeValue(f, s)
+		if err != nil {
+			return nil, err
+		}
+		out := startStr + sep + endStr
+		if f.Pattern != "" {
+			re, err := regexp.Compile(f.Pattern)
+			if err != nil || !re.MatchString(out) {
+				return nil, fmt.Errorf("does not match pattern %s", f.Pattern)
+			}
+		}
+		return out, nil
 
 	case FieldInt:
 		n, err := toInt(raw)

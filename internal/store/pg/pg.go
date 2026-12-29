@@ -668,6 +668,12 @@ func (s *Store) ListLogs(ctx context.Context, f store.LogFilter) ([]store.JobLog
 	if f.HandleCode != nil {
 		add("handle_code=$%d", *f.HandleCode)
 	}
+	if f.StartTime != nil {
+		add("trigger_time >= $%d", f.StartTime.UTC())
+	}
+	if f.EndTime != nil {
+		add("trigger_time <= $%d", f.EndTime.UTC())
+	}
 	switch f.Status {
 	case "failed":
 		where = append(where, "(trigger_code NOT IN (0, 200) OR handle_code NOT IN (0, 200))")
@@ -896,6 +902,12 @@ func (s *Store) ListAuditLogs(ctx context.Context, f store.AuditFilter) ([]store
 	if f.Outcome != "" {
 		add("outcome=$%d", f.Outcome)
 	}
+	if f.StartTime != nil {
+		add("occurred_at >= $%d", f.StartTime.UTC())
+	}
+	if f.EndTime != nil {
+		add("occurred_at <= $%d", f.EndTime.UTC())
+	}
 	clause := strings.Join(where, " AND ")
 	var total int
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE `+clause, args...).Scan(&total); err != nil {
@@ -941,6 +953,141 @@ func nonEmptyStr(s, fallback string) string {
 		return fallback
 	}
 	return t
+}
+
+func (s *Store) JobTrend(ctx context.Context, q store.JobTrendQuery) (store.JobTrendResult, error) {
+	gran := q.Granularity
+	if gran != "hour" && gran != "day" {
+		return store.JobTrendResult{}, fmt.Errorf("invalid trend granularity %q", q.Granularity)
+	}
+	tzName, loc := store.NormalizeTrendLocation(q.Timezone, q.Location)
+	fromUTC := q.From.UTC()
+	toUTC := q.To.UTC()
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return store.JobTrendResult{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var summary store.JobTrendSummary
+	var avgMs, p50Ms, p95Ms, maxMs, minMs *float64
+	err = tx.QueryRow(ctx, `SELECT
+		COUNT(*),
+		COUNT(*) FILTER (WHERE trigger_code = 200 AND handle_code = 200),
+		COUNT(*) FILTER (WHERE trigger_code NOT IN (0, 200) OR handle_code NOT IN (0, 200)),
+		COUNT(*) FILTER (WHERE trigger_code IN (0, 200) AND handle_code = 0),
+		COUNT(*) FILTER (WHERE trigger_code = 200 AND handle_code = 502),
+		COUNT(*) FILTER (WHERE trigger_code NOT IN (0, 200)),
+		COUNT(*) FILTER (WHERE trigger_code IN (0, 200) AND handle_code NOT IN (0, 200, 502)),
+		COUNT(*) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		AVG(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		MAX(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		MIN(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time)
+		FROM job_logs
+		WHERE job_id = $1 AND trigger_time >= $2 AND trigger_time < $3`,
+		q.JobID, fromUTC, toUTC).Scan(
+		&summary.TotalCount,
+		&summary.SuccessCount,
+		&summary.FailedCount,
+		&summary.RunningCount,
+		&summary.TimeoutCount,
+		&summary.TriggerFailedCount,
+		&summary.HandleFailedCount,
+		&summary.CompletedCount,
+		&avgMs,
+		&p50Ms,
+		&p95Ms,
+		&maxMs,
+		&minMs,
+	)
+	if err != nil {
+		return store.JobTrendResult{}, err
+	}
+	summary.SuccessRate = store.ComputeSuccessRate(summary.SuccessCount, summary.FailedCount)
+	summary.AvgDurationMs = store.RoundDurationPtr(avgMs)
+	summary.P50DurationMs = store.RoundDurationPtr(p50Ms)
+	summary.P95DurationMs = store.RoundDurationPtr(p95Ms)
+	summary.MaxDurationMs = store.RoundDurationPtr(maxMs)
+	summary.MinDurationMs = store.RoundDurationPtr(minMs)
+
+	buckets := store.BuildEmptyTrendBuckets(fromUTC, toUTC, gran, loc)
+	byStartUnix := make(map[int64]int, len(buckets))
+	for i := range buckets {
+		byStartUnix[buckets[i].BucketStart.Unix()] = i
+	}
+
+	rows, err := tx.Query(ctx, `SELECT
+		date_trunc($4, trigger_time AT TIME ZONE $5) AT TIME ZONE $5 AS bucket_start,
+		COUNT(*),
+		COUNT(*) FILTER (WHERE trigger_code = 200 AND handle_code = 200),
+		COUNT(*) FILTER (WHERE trigger_code NOT IN (0, 200) OR handle_code NOT IN (0, 200)),
+		COUNT(*) FILTER (WHERE trigger_code IN (0, 200) AND handle_code = 0),
+		COUNT(*) FILTER (WHERE trigger_code = 200 AND handle_code = 502),
+		COUNT(*) FILTER (WHERE trigger_code NOT IN (0, 200)),
+		COUNT(*) FILTER (WHERE trigger_code IN (0, 200) AND handle_code NOT IN (0, 200, 502)),
+		COUNT(*) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		AVG(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		PERCENTILE_CONT(0.50) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		MAX(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time),
+		MIN(EXTRACT(EPOCH FROM (handle_time - trigger_time))::double precision * 1000.0) FILTER (WHERE handle_time IS NOT NULL AND handle_time >= trigger_time)
+		FROM job_logs
+		WHERE job_id = $1 AND trigger_time >= $2 AND trigger_time < $3
+		GROUP BY 1
+		ORDER BY 1 ASC`,
+		q.JobID, fromUTC, toUTC, gran, tzName)
+	if err != nil {
+		return store.JobTrendResult{}, err
+	}
+
+	for rows.Next() {
+		var (
+			bStart                                    time.Time
+			tot, suc, fail, run, toCnt, trFail, hFail int
+			comp                                      int
+			bAvg, bP50, bP95, bMax, bMin              *float64
+		)
+		if err := rows.Scan(
+			&bStart, &tot, &suc, &fail, &run, &toCnt, &trFail, &hFail, &comp,
+			&bAvg, &bP50, &bP95, &bMax, &bMin,
+		); err != nil {
+			rows.Close()
+			return store.JobTrendResult{}, err
+		}
+		key := store.TruncateToBucket(bStart, gran, loc).Unix()
+		idx, ok := byStartUnix[key]
+		if !ok {
+			continue
+		}
+		buckets[idx].TotalCount = tot
+		buckets[idx].SuccessCount = suc
+		buckets[idx].FailedCount = fail
+		buckets[idx].RunningCount = run
+		buckets[idx].TimeoutCount = toCnt
+		buckets[idx].TriggerFailedCount = trFail
+		buckets[idx].HandleFailedCount = hFail
+		buckets[idx].CompletedCount = comp
+		buckets[idx].AvgDurationMs = store.RoundDurationPtr(bAvg)
+		buckets[idx].P50DurationMs = store.RoundDurationPtr(bP50)
+		buckets[idx].P95DurationMs = store.RoundDurationPtr(bP95)
+		buckets[idx].MaxDurationMs = store.RoundDurationPtr(bMax)
+		buckets[idx].MinDurationMs = store.RoundDurationPtr(bMin)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return store.JobTrendResult{}, err
+	}
+	rows.Close()
+	if err := tx.Commit(ctx); err != nil {
+		return store.JobTrendResult{}, err
+	}
+	return store.JobTrendResult{Summary: summary, Buckets: buckets}, nil
 }
 
 func (s *Store) Stats(ctx context.Context, since time.Time) (store.Stats, error) {

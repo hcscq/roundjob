@@ -548,6 +548,12 @@ func (s *Store) ListLogs(_ context.Context, f store.LogFilter) ([]store.JobLog, 
 		if f.HandleCode != nil && l.HandleCode != *f.HandleCode {
 			continue
 		}
+		if f.StartTime != nil && l.TriggerTime.Before(*f.StartTime) {
+			continue
+		}
+		if f.EndTime != nil && l.TriggerTime.After(*f.EndTime) {
+			continue
+		}
 		switch f.Status {
 		case "failed":
 			if (l.TriggerCode == 0 || l.TriggerCode == 200) && (l.HandleCode == 0 || l.HandleCode == 200) {
@@ -781,6 +787,12 @@ func (s *Store) ListAuditLogs(_ context.Context, f store.AuditFilter) ([]store.A
 		if f.Outcome != "" && a.Outcome != f.Outcome {
 			continue
 		}
+		if f.StartTime != nil && a.OccurredAt.Before(*f.StartTime) {
+			continue
+		}
+		if f.EndTime != nil && a.OccurredAt.After(*f.EndTime) {
+			continue
+		}
 		filtered = append(filtered, a)
 	}
 	page := f.Page
@@ -803,6 +815,108 @@ func (s *Store) ListAuditLogs(_ context.Context, f store.AuditFilter) ([]store.A
 		end = len(filtered)
 	}
 	return filtered[start:end], len(filtered), nil
+}
+
+func (s *Store) JobTrend(_ context.Context, q store.JobTrendQuery) (store.JobTrendResult, error) {
+	if q.Granularity != "hour" && q.Granularity != "day" {
+		return store.JobTrendResult{}, fmt.Errorf("invalid trend granularity %q", q.Granularity)
+	}
+	_, loc := store.NormalizeTrendLocation(q.Timezone, q.Location)
+	fromUTC := q.From.UTC()
+	toUTC := q.To.UTC()
+
+	buckets := store.BuildEmptyTrendBuckets(fromUTC, toUTC, q.Granularity, loc)
+	byStartUnix := make(map[int64]int, len(buckets))
+	for i := range buckets {
+		byStartUnix[buckets[i].BucketStart.Unix()] = i
+	}
+	bucketDurations := make([][]float64, len(buckets))
+	var allDurations []float64
+	var summary store.JobTrendSummary
+
+	s.mu.Lock()
+	for _, l := range s.logs {
+		if l.JobID != q.JobID {
+			continue
+		}
+		tt := l.TriggerTime.UTC()
+		if tt.Before(fromUTC) || !tt.Before(toUTC) {
+			continue
+		}
+
+		isTrigFail := l.TriggerCode != 0 && l.TriggerCode != 200
+		isTimeout := l.TriggerCode == 200 && l.HandleCode == 502
+		isHandleFail := (l.TriggerCode == 0 || l.TriggerCode == 200) && l.HandleCode != 0 && l.HandleCode != 200 && l.HandleCode != 502
+		isFail := isTrigFail || isTimeout || isHandleFail
+		isSuccess := l.TriggerCode == 200 && l.HandleCode == 200
+		isRunning := (l.TriggerCode == 0 || l.TriggerCode == 200) && l.HandleCode == 0
+
+		summary.TotalCount++
+		if isSuccess {
+			summary.SuccessCount++
+		}
+		if isFail {
+			summary.FailedCount++
+		}
+		if isRunning {
+			summary.RunningCount++
+		}
+		if isTimeout {
+			summary.TimeoutCount++
+		}
+		if isTrigFail {
+			summary.TriggerFailedCount++
+		}
+		if isHandleFail {
+			summary.HandleFailedCount++
+		}
+
+		var durMs *float64
+		if l.HandleTime != nil && !l.HandleTime.Before(l.TriggerTime) {
+			d := l.HandleTime.Sub(l.TriggerTime).Seconds() * 1000.0
+			durMs = &d
+			summary.CompletedCount++
+			allDurations = append(allDurations, d)
+		}
+
+		bKey := store.TruncateToBucket(tt, q.Granularity, loc).Unix()
+		idx, ok := byStartUnix[bKey]
+		if !ok {
+			continue
+		}
+		buckets[idx].TotalCount++
+		if isSuccess {
+			buckets[idx].SuccessCount++
+		}
+		if isFail {
+			buckets[idx].FailedCount++
+		}
+		if isRunning {
+			buckets[idx].RunningCount++
+		}
+		if isTimeout {
+			buckets[idx].TimeoutCount++
+		}
+		if isTrigFail {
+			buckets[idx].TriggerFailedCount++
+		}
+		if isHandleFail {
+			buckets[idx].HandleFailedCount++
+		}
+		if durMs != nil {
+			buckets[idx].CompletedCount++
+			bucketDurations[idx] = append(bucketDurations[idx], *durMs)
+		}
+	}
+	s.mu.Unlock()
+
+	summary.SuccessRate = store.ComputeSuccessRate(summary.SuccessCount, summary.FailedCount)
+	summary.AvgDurationMs, summary.P50DurationMs, summary.P95DurationMs, summary.MinDurationMs, summary.MaxDurationMs = store.SummarizeDurations(allDurations)
+
+	for i := range buckets {
+		buckets[i].AvgDurationMs, buckets[i].P50DurationMs, buckets[i].P95DurationMs, buckets[i].MinDurationMs, buckets[i].MaxDurationMs = store.SummarizeDurations(bucketDurations[i])
+	}
+	return store.JobTrendResult{Summary: summary, Buckets: buckets}, nil
 }
 
 func (s *Store) Stats(_ context.Context, since time.Time) (store.Stats, error) {

@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 			pr.With(s.requireActive()).Get("/jobs", s.listJobs)
 			pr.With(s.requireActive()).Get("/jobs/{id}", s.getJob)
 			pr.With(s.requireActive()).Get("/jobs/{id}/trigger-spec", s.triggerSpec)
+			pr.With(s.requireActive()).Get("/jobs/{id}/trends", s.jobTrends)
 			pr.With(s.requireActive()).Post("/jobs", s.createJob)
 			pr.With(s.requireActive()).Put("/jobs/{id}", s.updateJob)
 			pr.With(s.requireActive()).Delete("/jobs/{id}", s.deleteJob)

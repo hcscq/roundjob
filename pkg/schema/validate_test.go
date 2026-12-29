@@ -207,3 +207,125 @@ func TestParseParamSchemaOptionsEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestDateFieldTypesFormatsAndBounds(t *testing.T) {
+	ps := schema.ParamSchema{
+		Version: "1",
+		Fields: []schema.FieldSchema{
+			{Key: "date", Label: "Date", Type: schema.FieldDate},
+			{Key: "compact_date", Label: "Compact Date", Type: schema.FieldDate, Format: "YYYYMMDD"},
+			{Key: "run_at", Label: "Run At", Type: schema.FieldDateTime},
+			{Key: "run_at_sql", Label: "Run At SQL", Type: schema.FieldDateTime, Format: "YYYY-MM-DD HH:mm:ss"},
+			{Key: "stat_month", Label: "Stat Month", Type: schema.FieldMonth},
+			{Key: "compact_month", Label: "Compact Month", Type: schema.FieldMonth, Format: "YYYYMM"},
+			{Key: "date_list", Label: "Date List", Type: schema.FieldDateList},
+			{Key: "date_range", Label: "Date Range", Type: schema.FieldDateRange},
+			{Key: "compact_range", Label: "Compact Range", Type: schema.FieldDateRange, Format: "YYYYMMDD-YYYYMMDD"},
+		},
+	}
+	schemaBytes, err := json.Marshal(ps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := schema.ParseParamSchema(schemaBytes); err != nil {
+		t.Fatalf("ParseParamSchema failed: %v", err)
+	}
+
+	js := ps.ToJSONSchema()
+	props := js["properties"].(map[string]any)
+	if props["stat_month"].(map[string]any)["format"] != "month" {
+		t.Fatalf("expected stat_month format=month, got %+v", props["stat_month"])
+	}
+	if props["compact_date"].(map[string]any)["x-date-format"] != "YYYYMMDD" {
+		t.Fatalf("expected compact_date x-date-format=YYYYMMDD, got %+v", props["compact_date"])
+	}
+	if props["date_range"].(map[string]any)["format"] != "date-range" {
+		t.Fatalf("expected date_range format=date-range, got %+v", props["date_range"])
+	}
+
+	opts := schema.ValidationOptions{SupportsParams: true}
+
+	// Valid inputs across all date types and custom formats.
+	validJSON := `{
+		"date": "2026-12-28",
+		"compact_date": "20261228",
+		"run_at": "2026-12-28T10:20:30+08:00",
+		"run_at_sql": "2026-12-28 10:20:30",
+		"stat_month": "2026-11",
+		"compact_month": "202611",
+		"date_list": ["2026-12-01", "2026-12-02", "2026-12-01"],
+		"date_range": "2026-12-01,2026-12-07",
+		"compact_range": "20261201-20261207"
+	}`
+	eff, parsed, err := schema.ValidateParams(schemaBytes, opts, `{}`, &validJSON, nil)
+	if err != nil {
+		t.Fatalf("expected valid date params to pass, got %v", err)
+	}
+	list := parsed["date_list"].([]string)
+	if len(list) != 2 || list[0] != "2026-12-01" || list[1] != "2026-12-02" {
+		t.Fatalf("expected deduped date_list, got %v", list)
+	}
+	if !strings.Contains(eff, `"date_range":"2026-12-01,2026-12-07"`) || !strings.Contains(eff, `"stat_month":"2026-11"`) {
+		t.Fatalf("unexpected serialized date params: %s", eff)
+	}
+
+	// Invalid values rejected.
+	invalidCases := []string{
+		`{"date":"2026-02-30"}`,
+		`{"date":"2026-1-5"}`,
+		`{"compact_date":"2026-12-28"}`,
+		`{"run_at":"2026-12-28 10:20:30"}`,
+		`{"run_at_sql":"2026-12-28T10:20:30Z"}`,
+		`{"stat_month":"2026-13"}`,
+		`{"stat_month":"2026-1"}`,
+		`{"stat_month":"2026-11-01"}`,
+		`{"date_list":["2026-12-01","2026-02-30"]}`,
+		`{"date_range":"2026-12-08,2026-12-01"}`,
+		`{"date_range":"2026-12-01"}`,
+		`{"compact_range":"2026-12-01-2026-12-07"}`,
+	}
+	for _, tc := range invalidCases {
+		if _, _, err := schema.ValidateParams(schemaBytes, opts, `{}`, &tc, nil); err == nil {
+			t.Fatalf("expected invalid date payload %s to be rejected", tc)
+		}
+	}
+
+	// Enforce MaxTimeWindowDays across date_range, date_list, month, and custom-formatted start/end pairs.
+	bounds := &auth.ParamBounds{MaxTimeWindowDays: 7}
+	for _, over := range []string{
+		`{"date_range":"2026-12-01,2026-12-10"}`,
+		`{"date_list":["2026-12-01","2026-12-02","2026-12-03","2026-12-04","2026-12-05","2026-12-06","2026-12-07","2026-12-08"]}`,
+		`{"stat_month":"2026-11"}`,
+	} {
+		if _, _, err := schema.ValidateParams(schemaBytes, opts, `{}`, &over, bounds); err == nil {
+			t.Fatalf("expected payload %s exceeding MaxTimeWindowDays=7 to be rejected", over)
+		}
+	}
+
+	// Custom format start/end pair validation.
+	pairSchemaBytes, _ := json.Marshal(schema.ParamSchema{
+		Version: "1",
+		Fields: []schema.FieldSchema{
+			{Key: "begin_day", Label: "Begin", Type: schema.FieldDate, Format: "YYYYMMDD", TimeWindowRole: "start"},
+			{Key: "finish_day", Label: "Finish", Type: schema.FieldDate, Format: "YYYYMMDD", TimeWindowRole: "end"},
+		},
+	})
+	okPair := `{"begin_day":"20261201","finish_day":"20261207"}`
+	if _, _, err := schema.ValidateParams(pairSchemaBytes, opts, `{}`, &okPair, bounds); err != nil {
+		t.Fatalf("expected valid custom-format pair to pass: %v", err)
+	}
+	overPair := `{"begin_day":"20261201","finish_day":"20261209"}`
+	if _, _, err := schema.ValidateParams(pairSchemaBytes, opts, `{}`, &overPair, bounds); err == nil {
+		t.Fatal("expected custom-format pair exceeding MaxTimeWindowDays=7 to fail")
+	}
+
+	// Invalid Format in schema definition is rejected.
+	badSchemaRaw := `{"fields":[{"key":"d","label":"D","type":"date","format":"DD-MM-YYYY"}]}`
+	if _, err := schema.ParseParamSchema([]byte(badSchemaRaw)); err == nil {
+		t.Fatal("expected unsupported date format in ParseParamSchema to be rejected")
+	}
+	badTypeFormatRaw := `{"fields":[{"key":"s","label":"S","type":"string","format":"YYYY-MM-DD"}]}`
+	if _, err := schema.ParseParamSchema([]byte(badTypeFormatRaw)); err == nil {
+		t.Fatal("expected format on string field to be rejected")
+	}
+}

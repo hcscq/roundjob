@@ -157,6 +157,8 @@ type AuditFilter struct {
 	ResourceType string
 	AppName      string
 	Outcome      string
+	StartTime    *time.Time
+	EndTime      *time.Time
 	Page         int
 	PageSize     int
 }
@@ -168,8 +170,64 @@ type LogFilter struct {
 	Status      string // "", "running", "success", "failed"
 	TriggerCode *int
 	HandleCode  *int
+	StartTime   *time.Time
+	EndTime     *time.Time
 	Page        int
 	PageSize    int
+}
+
+// JobTrendQuery specifies the window and bucket granularity for per-job execution trend metrics.
+type JobTrendQuery struct {
+	JobID       int64
+	From        time.Time      // inclusive (UTC)
+	To          time.Time      // exclusive (UTC)
+	Granularity string         // "hour" | "day"
+	Timezone    string         // valid IANA timezone name, e.g. "Asia/Shanghai" or "UTC"
+	Location    *time.Location // matching Timezone
+}
+
+// JobTrendSummary holds overall counts and latency metrics across the queried range.
+type JobTrendSummary struct {
+	TotalCount         int      `json:"totalCount"`
+	SuccessCount       int      `json:"successCount"`
+	FailedCount        int      `json:"failedCount"`
+	RunningCount       int      `json:"runningCount"`
+	TimeoutCount       int      `json:"timeoutCount"`
+	TriggerFailedCount int      `json:"triggerFailedCount"`
+	HandleFailedCount  int      `json:"handleFailedCount"`
+	SuccessRate        *float64 `json:"successRate"`
+	CompletedCount     int      `json:"completedCount"`
+	AvgDurationMs      *float64 `json:"avgDurationMs"`
+	P50DurationMs      *float64 `json:"p50DurationMs"`
+	P95DurationMs      *float64 `json:"p95DurationMs"`
+	MaxDurationMs      *float64 `json:"maxDurationMs"`
+	MinDurationMs      *float64 `json:"minDurationMs"`
+}
+
+// JobTrendBucket holds execution counts and latency percentiles for one time bucket.
+type JobTrendBucket struct {
+	BucketStart        time.Time `json:"bucketStart"`
+	BucketEnd          time.Time `json:"bucketEnd"`
+	Label              string    `json:"label"`
+	TotalCount         int       `json:"totalCount"`
+	SuccessCount       int       `json:"successCount"`
+	FailedCount        int       `json:"failedCount"`
+	RunningCount       int       `json:"runningCount"`
+	TimeoutCount       int       `json:"timeoutCount"`
+	TriggerFailedCount int       `json:"triggerFailedCount"`
+	HandleFailedCount  int       `json:"handleFailedCount"`
+	CompletedCount     int       `json:"completedCount"`
+	AvgDurationMs      *float64  `json:"avgDurationMs"`
+	P50DurationMs      *float64  `json:"p50DurationMs"`
+	P95DurationMs      *float64  `json:"p95DurationMs"`
+	MaxDurationMs      *float64  `json:"maxDurationMs"`
+	MinDurationMs      *float64  `json:"minDurationMs"`
+}
+
+// JobTrendResult is the store output of JobTrend.
+type JobTrendResult struct {
+	Summary JobTrendSummary  `json:"summary"`
+	Buckets []JobTrendBucket `json:"buckets"`
 }
 
 // Cluster is a Kubernetes connection reference.
@@ -242,6 +300,7 @@ type Repository interface {
 	MarkTimeouts(ctx context.Context, now, staleBefore time.Time) (handleTimeouts, staleTriggers int, err error)
 	CountActiveJobLogs(ctx context.Context, jobID int64) (int, error)
 	ListActiveLogsByExecutorType(ctx context.Context, executorType string) ([]JobLog, error)
+	JobTrend(ctx context.Context, q JobTrendQuery) (JobTrendResult, error)
 	Stats(ctx context.Context, since time.Time) (Stats, error)
 
 	CreateCluster(ctx context.Context, c Cluster) (Cluster, error)

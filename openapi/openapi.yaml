@@ -102,11 +102,55 @@ paths:
           description: scheduling log
         "409":
           description: fire slot already taken
+  /api/jobs/{id}/trends:
+    get:
+      tags: [console]
+      summary: Per-job execution and duration trend metrics
+      security: [{bearer: []}]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer}
+        - in: query
+          name: range
+          schema: {type: string, enum: ["24h", "7d", "30d", "90d"]}
+        - in: query
+          name: startTime
+          schema: {type: string}
+        - in: query
+          name: endTime
+          schema: {type: string}
+        - in: query
+          name: granularity
+          schema: {type: string, enum: ["auto", "hour", "day"]}
+        - in: query
+          name: tz
+          schema: {type: string}
+      responses:
+        "200":
+          description: trend summary and buckets
   /api/logs:
     get:
       tags: [console]
       summary: Scheduling logs
       security: [{bearer: []}]
+      parameters:
+        - in: query
+          name: jobId
+          schema: {type: integer}
+        - in: query
+          name: app
+          schema: {type: string}
+        - in: query
+          name: status
+          schema: {type: string, enum: ["running", "success", "failed"]}
+        - in: query
+          name: startTime
+          schema: {type: string}
+        - in: query
+          name: endTime
+          schema: {type: string}
       responses:
         "200":
           description: page of logs
