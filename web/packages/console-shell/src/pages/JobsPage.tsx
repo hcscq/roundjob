@@ -341,7 +341,10 @@ export const JobsPage: React.FC<{
         )}
         <Select
           allowClear
-          style={{ width: 220 }}
+          showSearch
+          style={{ width: 200 }}
+          popupMatchSelectWidth={false}
+          dropdownStyle={{ minWidth: 220, maxWidth: 360 }}
           placeholder="按 AppName 过滤"
           value={appFilter || undefined}
           options={apps.map((a) => ({ label: a.appName, value: a.appName }))}

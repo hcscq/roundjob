@@ -47,6 +47,11 @@ export function resolveDateFormat(f: Pick<FieldSchema, 'type' | 'format'>): Reso
   }
 }
 
+export const DEFAULT_MINUTE_RANGE_OPEN_TIME: [Dayjs, Dayjs] = [
+  dayjs('00:00', 'HH:mm'),
+  dayjs('23:59', 'HH:mm'),
+];
+
 export function toRFC3339Local(d: Dayjs): string {
   return d.format('YYYY-MM-DDTHH:mm:ssZ');
 }
@@ -58,6 +63,14 @@ export function toRFC3339MsLocal(d: Dayjs): string {
 export function toRFC3339EndLocal(d: Dayjs): string {
   const adjusted = d.millisecond() > 0 ? d : d.millisecond(999);
   return toRFC3339MsLocal(adjusted);
+}
+
+export function toRFC3339MinuteStartLocal(d: Dayjs): string {
+  return toRFC3339Local(d.second(0).millisecond(0));
+}
+
+export function toRFC3339MinuteEndLocal(d: Dayjs): string {
+  return toRFC3339MsLocal(d.second(59).millisecond(999));
 }
 
 export function toInclusiveEndRFC3339(exclusiveEndIso?: string): string | undefined {

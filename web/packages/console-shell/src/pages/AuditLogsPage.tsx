@@ -1,12 +1,24 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, DatePicker, Descriptions, Drawer, Input, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
-import { dayjs, type Dayjs, toRFC3339EndLocal, toRFC3339Local } from '../dayjs';
+import {
+  DEFAULT_MINUTE_RANGE_OPEN_TIME,
+  dayjs,
+  type Dayjs,
+  toRFC3339MinuteEndLocal,
+  toRFC3339MinuteStartLocal,
+} from '../dayjs';
 import { TAG_NO_MARGIN, formatDateTime } from '../utils';
-import type { AuditLogRecord } from '../types';
+import type { AppRecord, AuditLogRecord } from '../types';
 
 const { Text } = Typography;
+
+interface AppSelectOption {
+  value: string;
+  label: string;
+  desc?: string;
+}
 
 interface AuditFilterState {
   actor: string;
@@ -39,8 +51,34 @@ export const AuditLogsPage: React.FC = () => {
   const [timeRangeInput, setTimeRangeInput] = useState<[Dayjs, Dayjs] | null>(null);
   const [applied, setApplied] = useState<AuditFilterState>(emptyAuditFilter);
 
+  const [apps, setApps] = useState<AppRecord[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appSearchText, setAppSearchText] = useState('');
+
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<AuditLogRecord | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAppsLoading(true);
+    void (async () => {
+      try {
+        const res = await requestJSON<{ items: AppRecord[] }>('/api/apps');
+        if (!cancelled) {
+          setApps(res.items || []);
+        }
+      } catch {
+        // Ignore dropdown lookup failures so /api/audit-logs stays usable.
+      } finally {
+        if (!cancelled) {
+          setAppsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const load = useCallback(
     async (targetPage = page, targetSize = pageSize, filter = applied) => {
@@ -76,8 +114,8 @@ export const AuditLogsPage: React.FC = () => {
       action: actionInput.trim(),
       app: appInput.trim(),
       outcome: outcomeInput,
-      startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
-      endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
+      startTime: timeRangeInput ? toRFC3339MinuteStartLocal(timeRangeInput[0]) : '',
+      endTime: timeRangeInput ? toRFC3339MinuteEndLocal(timeRangeInput[1]) : '',
     });
   };
 
@@ -85,11 +123,28 @@ export const AuditLogsPage: React.FC = () => {
     setActorInput('');
     setActionInput('');
     setAppInput('');
+    setAppSearchText('');
     setOutcomeInput('');
     setTimeRangeInput(null);
     setPage(1);
     setApplied(emptyAuditFilter);
   };
+
+  const appOptions = useMemo<AppSelectOption[]>(() => {
+    const opts: AppSelectOption[] = apps.map((a) => ({
+      value: a.appName,
+      label: a.appName,
+      desc: a.title && a.title !== a.appName ? a.title : '',
+    }));
+    if (appInput && !opts.some((o) => o.value === appInput)) {
+      opts.unshift({ value: appInput, label: appInput, desc: '历史 / 自定义' });
+    }
+    const trimmedSearch = appSearchText.trim();
+    if (trimmedSearch && !opts.some((o) => o.value === trimmedSearch)) {
+      opts.push({ value: trimmedSearch, label: trimmedSearch, desc: '按此名称精确过滤' });
+    }
+    return opts;
+  }, [apps, appInput, appSearchText]);
 
   const hasFilter = Boolean(
     actorInput.trim() ||
@@ -126,31 +181,73 @@ export const AuditLogsPage: React.FC = () => {
           onChange={(e) => setActionInput(e.target.value)}
           onPressEnter={applyFilters}
         />
-        <Input
+        <Select<string, AppSelectOption>
           allowClear
-          style={{ width: 150 }}
-          placeholder="AppName 过滤"
-          value={appInput}
-          onChange={(e) => setAppInput(e.target.value)}
-          onPressEnter={applyFilters}
+          showSearch
+          loading={appsLoading}
+          style={{ width: 160 }}
+          popupMatchSelectWidth={false}
+          dropdownStyle={{ minWidth: 210, maxWidth: 360 }}
+          placeholder="全部 AppName"
+          value={appInput || undefined}
+          options={appOptions}
+          filterOption={(input, option) => {
+            const kw = input.trim().toLowerCase();
+            if (!kw) return true;
+            return (
+              (option?.value || '').toLowerCase().includes(kw) ||
+              (option?.desc || '').toLowerCase().includes(kw)
+            );
+          }}
+          optionRender={(oriOption) => {
+            const data = oriOption.data as AppSelectOption;
+            return (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <span>{data.label}</span>
+                {data.desc ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {data.desc}
+                  </Text>
+                ) : null}
+              </div>
+            );
+          }}
+          onSearch={setAppSearchText}
+          onOpenChange={(open) => {
+            if (!open) setAppSearchText('');
+          }}
+          onChange={(v) => {
+            const nextVal = (v || '').trim();
+            setAppSearchText('');
+            setAppInput(nextVal);
+            setPage(1);
+            setApplied((prev) => ({
+              ...prev,
+              actor: actorInput.trim(),
+              action: actionInput.trim(),
+              app: nextVal,
+              outcome: outcomeInput,
+            }));
+          }}
         />
         <Select
           allowClear
-          style={{ width: 135 }}
+          style={{ width: 120 }}
+          popupMatchSelectWidth={false}
+          dropdownStyle={{ minWidth: 140 }}
           placeholder="结果"
           value={outcomeInput || undefined}
           onChange={(v) => {
             const nextVal = v || '';
             setOutcomeInput(nextVal);
             setPage(1);
-            setApplied({
+            setApplied((prev) => ({
+              ...prev,
               actor: actorInput.trim(),
               action: actionInput.trim(),
               app: appInput.trim(),
               outcome: nextVal,
-              startTime: timeRangeInput ? toRFC3339Local(timeRangeInput[0]) : '',
-              endTime: timeRangeInput ? toRFC3339EndLocal(timeRangeInput[1]) : '',
-            });
+            }));
           }}
           options={[
             { label: 'SUCCESS', value: 'SUCCESS' },
@@ -159,10 +256,10 @@ export const AuditLogsPage: React.FC = () => {
           ]}
         />
         <DatePicker.RangePicker
-          showTime
+          showTime={{ format: 'HH:mm', defaultOpenValue: DEFAULT_MINUTE_RANGE_OPEN_TIME }}
           allowClear
-          format="YYYY-MM-DD HH:mm:ss"
-          style={{ width: 340 }}
+          format="YYYY-MM-DD HH:mm"
+          style={{ width: 296 }}
           placeholder={['审计开始时间', '审计结束时间']}
           value={timeRangeInput}
           presets={[
@@ -180,8 +277,8 @@ export const AuditLogsPage: React.FC = () => {
               action: actionInput.trim(),
               app: appInput.trim(),
               outcome: outcomeInput,
-              startTime: nextRange ? toRFC3339Local(nextRange[0]) : '',
-              endTime: nextRange ? toRFC3339EndLocal(nextRange[1]) : '',
+              startTime: nextRange ? toRFC3339MinuteStartLocal(nextRange[0]) : '',
+              endTime: nextRange ? toRFC3339MinuteEndLocal(nextRange[1]) : '',
             });
           }}
         />

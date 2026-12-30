@@ -1,16 +1,26 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Input, Modal, Popover, Space, Table, Tag, Typography, message } from 'antd';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Button, Input, Modal, Popover, Select, Space, Table, Tag, Typography, message } from 'antd';
 import { ApiOutlined, CopyOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { requestJSON } from '../api';
 import { TAG_NO_MARGIN, formatDateTime, formatJSONText } from '../utils';
-import type { PluginManifestResponse, WSAgentNode } from '../types';
+import type { AppRecord, PluginManifestResponse, WSAgentNode } from '../types';
 
 const { Text } = Typography;
+
+interface AppSelectOption {
+  value: string;
+  label: string;
+  desc?: string;
+}
 
 export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ manifest }) => {
   const canRPC = Boolean(manifest.capabilities['wsagent:rpc']);
   const [nodes, setNodes] = useState<WSAgentNode[]>([]);
+  const [apps, setApps] = useState<AppRecord[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [knownNodeApps, setKnownNodeApps] = useState<string[]>([]);
   const [appFilter, setAppFilter] = useState('');
+  const [appSearchText, setAppSearchText] = useState('');
   const [loading, setLoading] = useState(false);
   const [beatingId, setBeatingId] = useState<string>('');
 
@@ -22,12 +32,49 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
   const [rpcElapsedMs, setRpcElapsedMs] = useState<number | null>(null);
   const [rpcLoading, setRpcLoading] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    setAppsLoading(true);
+    void (async () => {
+      try {
+        const res = await requestJSON<{ items: AppRecord[] }>('/api/apps');
+        if (!cancelled) {
+          setApps(res.items || []);
+        }
+      } catch {
+        // Ignore dropdown lookup failures so node list stays usable.
+      } finally {
+        if (!cancelled) {
+          setAppsLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const load = useCallback(async (targetApp = appFilter) => {
     setLoading(true);
     try {
       const q = targetApp.trim() ? `?app=${encodeURIComponent(targetApp.trim())}` : '';
       const res = await requestJSON<{ items: WSAgentNode[] }>(`/api/plugins/wsagent/nodes${q}`);
-      setNodes(res.items || []);
+      const list = res.items || [];
+      setNodes(list);
+      const discovered = list.map((n) => (n.appName || '').trim()).filter(Boolean);
+      if (discovered.length > 0) {
+        setKnownNodeApps((prev) => {
+          const merged = new Set(prev);
+          let changed = false;
+          for (const name of discovered) {
+            if (!merged.has(name)) {
+              merged.add(name);
+              changed = true;
+            }
+          }
+          return changed ? Array.from(merged) : prev;
+        });
+      }
     } catch (err) {
       message.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -38,6 +85,29 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
   useEffect(() => {
     void load('');
   }, []);
+
+  const appOptions = useMemo<AppSelectOption[]>(() => {
+    const opts: AppSelectOption[] = apps.map((a) => ({
+      value: a.appName,
+      label: a.appName,
+      desc: a.title && a.title !== a.appName ? a.title : '',
+    }));
+    const seen = new Set(opts.map((o) => o.value));
+    for (const name of knownNodeApps) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        opts.push({ value: name, label: name, desc: '在线节点上报' });
+      }
+    }
+    if (appFilter && !seen.has(appFilter)) {
+      opts.unshift({ value: appFilter, label: appFilter, desc: '自定义过滤' });
+    }
+    const trimmedSearch = appSearchText.trim();
+    if (trimmedSearch && !opts.some((o) => o.value === trimmedSearch)) {
+      opts.push({ value: trimmedSearch, label: trimmedSearch, desc: '按此名称过滤' });
+    }
+    return opts;
+  }, [apps, knownNodeApps, appFilter, appSearchText]);
 
   const handleBeat = async (nodeId: string) => {
     setBeatingId(nodeId);
@@ -119,20 +189,52 @@ export const AgentsPage: React.FC<{ manifest: PluginManifestResponse }> = ({ man
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
       <Space wrap>
-        <Input
+        <Select<string, AppSelectOption>
           allowClear
-          style={{ width: 220 }}
+          showSearch
+          loading={appsLoading}
+          style={{ width: 200 }}
+          popupMatchSelectWidth={false}
+          dropdownStyle={{ minWidth: 220, maxWidth: 360 }}
           placeholder="按 AppName 过滤"
-          value={appFilter}
-          onChange={(e) => setAppFilter(e.target.value)}
-          onPressEnter={() => void load(appFilter)}
+          value={appFilter || undefined}
+          options={appOptions}
+          filterOption={(input, option) => {
+            const kw = input.trim().toLowerCase();
+            if (!kw) return true;
+            return (
+              (option?.value || '').toLowerCase().includes(kw) ||
+              (option?.desc || '').toLowerCase().includes(kw)
+            );
+          }}
+          optionRender={(oriOption) => {
+            const data = oriOption.data as AppSelectOption;
+            return (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <span>{data.label}</span>
+                {data.desc ? (
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    {data.desc}
+                  </Text>
+                ) : null}
+              </div>
+            );
+          }}
+          onSearch={setAppSearchText}
+          onOpenChange={(open) => {
+            if (!open) setAppSearchText('');
+          }}
+          onChange={(v) => {
+            const nextVal = (v || '').trim();
+            setAppSearchText('');
+            setAppFilter(nextVal);
+            void load(nextVal);
+          }}
         />
-        <Button type="primary" onClick={() => void load(appFilter)}>
-          过滤
-        </Button>
         {appFilter ? (
           <Button
             onClick={() => {
+              setAppSearchText('');
               setAppFilter('');
               void load('');
             }}
